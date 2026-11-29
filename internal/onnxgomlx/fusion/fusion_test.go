@@ -1322,7 +1322,7 @@ func TestDecomposedLayerNormFusion(t *testing.T) {
 		assert.Nil(t, buildTestModel(t, modified).DetectedFusions["output"])
 	})
 
-  for _, variant := range []string{"all axes", "non-last axes input", "vector epsilon", "zero epsilon"} {
+	for _, variant := range []string{"all axes", "non-last axes input", "vector epsilon", "zero epsilon"} {
 		t.Run(variant, func(t *testing.T) {
 			graph := proto.Clone(graph).(*protos.GraphProto)
 			switch variant {
@@ -1353,7 +1353,7 @@ func TestDecomposedLayerNormFusion(t *testing.T) {
 			})
 		})
 	}
-  
+
 	t.Run("reversed power", func(t *testing.T) {
 		reversed := proto.Clone(graph).(*protos.GraphProto)
 		pow := reversed.Node[2]
