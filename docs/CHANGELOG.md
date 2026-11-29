@@ -1,3 +1,5 @@
+## v0.5.38 - 2026-11-29
+
 - 2026/11/29
   - Improved `Constant` attribute handling and fusion matcher correctness across SDPA, LayerNorm, and GELU (PRs #136, #137, #138, #139, #140, #141):
     - **SDPA Softmax axis & shape inference (#136, #141)**: Respected pre-opset-13 `Softmax` default axis (`1` vs `-1`) in SDPA / QuantizedSDPA fusion, added `isLastRank` (returning `onnxgomlx.ErrShapeUnknown` when shape is unknown for non-negative axes) to accept both `-1` and positive `rank-1` axes, and added `MatMul`, `MatMulInteger`, and `DynamicQuantizeLinear` shape inference (plus dynamic-vs-static narrowing in `broadcastDimensions`) in `internal/onnxgomlx/shapes.go`.
