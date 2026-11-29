@@ -1320,6 +1320,7 @@ func TestDecomposedLayerNormFusion(t *testing.T) {
 		modified := proto.Clone(graph).(*protos.GraphProto)
 		modified.Initializer[2] = makeScalarFloatTensorProto("two", math.Nextafter32(2, 3))
 		assert.Nil(t, buildTestModel(t, modified).DetectedFusions["output"])
+	})
 
   for _, variant := range []string{"all axes", "non-last axes input", "vector epsilon", "zero epsilon"} {
 		t.Run(variant, func(t *testing.T) {
