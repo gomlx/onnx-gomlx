@@ -649,6 +649,14 @@ func tryGetConstantScalarOkDepth(m *onnxgomlx.Model, name string, depth int) (fl
 				return float64(attr.F), true
 			case "value_int":
 				return float64(attr.I), true
+			case "value_floats":
+				if len(attr.Floats) == 1 {
+					return float64(attr.Floats[0]), true
+				}
+			case "value_ints":
+				if len(attr.Ints) == 1 {
+					return float64(attr.Ints[0]), true
+				}
 			}
 		}
 		return 0, false

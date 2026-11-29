@@ -1309,6 +1309,42 @@ func TestConstantNodeToScalar(t *testing.T) {
 		assert.InDelta(t, 0.125, ConstantNodeToScalar(node), 1e-6)
 	})
 
+	t.Run("ValueIntAttribute", func(t *testing.T) {
+		node := &protos.NodeProto{
+			OpType: "Constant",
+			Attribute: []*protos.AttributeProto{
+				{Name: "value_int", I: 2},
+			},
+		}
+		assert.Equal(t, 2.0, ConstantNodeToScalar(node))
+	})
+
+	t.Run("SingleElementListAttributes", func(t *testing.T) {
+		fNode := &protos.NodeProto{
+			OpType: "Constant",
+			Attribute: []*protos.AttributeProto{
+				{Name: "value_floats", Floats: []float32{0.5}},
+			},
+		}
+		assert.Equal(t, 0.5, ConstantNodeToScalar(fNode))
+
+		iNode := &protos.NodeProto{
+			OpType: "Constant",
+			Attribute: []*protos.AttributeProto{
+				{Name: "value_ints", Ints: []int64{-3}},
+			},
+		}
+		assert.Equal(t, -3.0, ConstantNodeToScalar(iNode))
+
+		multiNode := &protos.NodeProto{
+			OpType: "Constant",
+			Attribute: []*protos.AttributeProto{
+				{Name: "value_ints", Ints: []int64{1, 2}},
+			},
+		}
+		assert.Equal(t, 0.0, ConstantNodeToScalar(multiNode))
+	})
+
 	t.Run("NoMatchingAttribute", func(t *testing.T) {
 		node := &protos.NodeProto{
 			OpType: "Constant",

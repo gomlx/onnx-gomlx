@@ -469,11 +469,23 @@ func TensorProtoToScalar(tp *protos.TensorProto) float64 {
 // Returns 0 if no scalar value is found.
 func ConstantNodeToScalar(node *protos.NodeProto) float64 {
 	for _, attr := range node.Attribute {
-		if attr.Name == "value" && attr.T != nil {
-			return TensorProtoToScalar(attr.T)
-		}
-		if attr.Name == "value_float" {
+		switch attr.Name {
+		case "value":
+			if attr.T != nil {
+				return TensorProtoToScalar(attr.T)
+			}
+		case "value_float":
 			return float64(attr.F)
+		case "value_int":
+			return float64(attr.I)
+		case "value_floats":
+			if len(attr.Floats) == 1 {
+				return float64(attr.Floats[0])
+			}
+		case "value_ints":
+			if len(attr.Ints) == 1 {
+				return float64(attr.Ints[0])
+			}
 		}
 	}
 	return 0

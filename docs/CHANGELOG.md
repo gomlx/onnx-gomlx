@@ -1,3 +1,11 @@
+# 2026/11/29
+
+- Improved `Constant` attribute handling and fusion matcher correctness across SDPA, LayerNorm, and GELU (PRs #136, #137, #138, #139, #140, #141):
+  - **SDPA Softmax axis & shape inference (#136, #141)**: Respected pre-opset-13 `Softmax` default axis (`1` vs `-1`) in SDPA / QuantizedSDPA fusion, added `isLastRank` (returning `onnxgomlx.ErrShapeUnknown` when shape is unknown for non-negative axes) to accept both `-1` and positive `rank-1` axes, and added `MatMul`, `MatMulInteger`, and `DynamicQuantizeLinear` shape inference (plus dynamic-vs-static narrowing in `broadcastDimensions`) in `internal/onnxgomlx/shapes.go`.
+  - **Numeric `Constant` attributes (#137, #141)**: Added `convertConstant` support for `value_float`, `value_floats`, `value_int`, and `value_ints` (including empty 1D shape-`[0]` lists), and extended `ConstantNodeToScalar` and `tryGetConstantScalarOkDepth` to handle `value_int` and single-element `value_floats`/`value_ints`.
+  - **Operand ordering in fusion matchers (#138, #141)**: Enforced left-hand dynamic input ordering for `Div(x, sqrt(2))` in decomposed GELU, `Pow(diff, 2)` in decomposed LayerNorm, and post-scale `Div(qk, divisor)` in SDPA.
+  - **LayerNorm reduction, epsilon, exponent, and affine guards (#139, #140, #141)**: Validated `ReduceMean` `keepdims=1` and input-form/attribute `axes` via `Model.ExtractScalarOrInts` (rejecting omitted all-axes reductions); required finite positive scalar `epsilon` (rejecting vector, zero, negative, `NaN`, and `±Inf` values); required exact `== 2` variance exponent in LayerNorm (and exact `1.0`/`0.5` constants with `tryGetConstantScalarOk` in decomposed GELU); and guarded `Mul(gamma)`/`Add(beta)` absorption in `tryMatchDecomposedLayerNorm` so non-trailing or mismatched-shape affine parameters stay outside `nn.LayerNorm` with ONNX right-aligned broadcasting.
+
 # 2026/11/27
 
 - Added unified opt-in (`-modeltests`) end-to-end ONNX model parity test suite under `modeltests/` with direct ONNX Runtime (ORT) ground truth (`docs/ModelTests.md`):

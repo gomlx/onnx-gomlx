@@ -597,11 +597,7 @@ func tryMatchDecomposedGELU(m *onnxgomlx.Model, consumers map[string][]*protos.N
 		return
 	}
 	addOther := onnxgraph.OtherBinaryOpInput(addNode, erfOut)
-	if addOther == "" {
-		return
-	}
-	addConstVal := m.TryGetConstantScalar(addOther)
-	if math.Abs(addConstVal-1.0) > 1e-3 {
+	if addConstVal, ok := tryGetConstantScalarOk(m, addOther); !ok || addConstVal != 1.0 {
 		return
 	}
 	addOut := addNode.Output[0]
@@ -620,8 +616,8 @@ func tryMatchDecomposedGELU(m *onnxgomlx.Model, consumers map[string][]*protos.N
 	if halfMulNode == nil || halfMulNode.OpType != "Mul" || len(halfMulNode.Input) < 2 || len(halfMulNode.Output) == 0 {
 		return
 	}
-	halfVal := getOtherMulConstant(m, halfMulNode, skipMulOut)
-	if math.Abs(halfVal-0.5) > 1e-3 {
+	halfOther := onnxgraph.OtherBinaryOpInput(halfMulNode, skipMulOut)
+	if halfVal, ok := tryGetConstantScalarOk(m, halfOther); !ok || halfVal != 0.5 {
 		return
 	}
 
@@ -663,21 +659,4 @@ func nodeHasInputs(node *protos.NodeProto, a, b string) bool {
 	}
 	return (node.Input[0] == a && node.Input[1] == b) ||
 		(node.Input[0] == b && node.Input[1] == a)
-}
-
-// getOtherMulConstant returns the scalar constant value of the Mul input that is NOT knownInput.
-// Returns 0 if the other input is not a scalar constant.
-func getOtherMulConstant(m *onnxgomlx.Model, mulNode *protos.NodeProto, knownInput string) float64 {
-	if len(mulNode.Input) < 2 {
-		return 0
-	}
-	var otherName string
-	if mulNode.Input[0] == knownInput {
-		otherName = mulNode.Input[1]
-	} else if mulNode.Input[1] == knownInput {
-		otherName = mulNode.Input[0]
-	} else {
-		return 0
-	}
-	return m.TryGetConstantScalar(otherName)
 }
