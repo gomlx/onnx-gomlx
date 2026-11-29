@@ -1248,6 +1248,16 @@ func TestDecomposedGELUFusion(t *testing.T) {
 	runFusedVsUnfused(t, graph, map[string]*tensors.Tensor{
 		"X": tensors.FromFlatDataAndDimensions(xData, 2, 4),
 	})
+
+	t.Run("reversed division", func(t *testing.T) {
+		reversed := proto.Clone(graph).(*protos.GraphProto)
+		div := reversed.Node[2]
+		div.Input[0], div.Input[1] = div.Input[1], div.Input[0]
+		runFusedVsUnfused(t, reversed, map[string]*tensors.Tensor{
+			"X": tensors.FromFlatDataAndDimensions(xData, 2, 4),
+		})
+		assert.Nil(t, buildTestModel(t, reversed).DetectedFusions["output"])
+	})
 }
 
 func TestDecomposedLayerNormFusion(t *testing.T) {
@@ -1337,6 +1347,16 @@ func TestDecomposedLayerNormFusion(t *testing.T) {
 			})
 		})
 	}
+  
+	t.Run("reversed power", func(t *testing.T) {
+		reversed := proto.Clone(graph).(*protos.GraphProto)
+		pow := reversed.Node[2]
+		pow.Input[0], pow.Input[1] = pow.Input[1], pow.Input[0]
+		runFusedVsUnfused(t, reversed, map[string]*tensors.Tensor{
+			"X": tensors.FromFlatDataAndDimensions(xData, 2, 3, 4),
+		})
+		assert.Nil(t, buildTestModel(t, reversed).DetectedFusions["output"])
+	})
 }
 
 func TestSDPABSHDTransposeAbsorption(t *testing.T) {
@@ -1625,4 +1645,32 @@ func TestSDPAExpandedKeyPaddingMask(t *testing.T) {
 		"V_bshd":         tensors.FromFlatDataAndDimensions(vData, int(batch), int(seqLen), int(numHeads), int(headDim)),
 		"attention_mask": tensors.FromFlatDataAndDimensions(maskData, int(batch), int(seqLen)),
 	})
+}
+
+func TestSDPASoftmaxDefaultAxis(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		version      int64
+		explicitLast bool
+		fused        bool
+	}{
+		{"legacy omitted", 11, false, false},
+		{"legacy last", 11, true, true},
+		{"modern omitted", 13, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			graph := makeSDPAGraph(nil)
+			if !test.explicitLast {
+				graph.Node[3].Attribute = nil
+			}
+			content, err := proto.Marshal(&protos.ModelProto{
+				Graph: graph, OpsetImport: []*protos.OperatorSetIdProto{{Version: test.version}},
+			})
+			require.NoError(t, err)
+			m, err := onnxgomlx.Parse(content)
+			require.NoError(t, err)
+			_, fused := m.DetectedFusions["output"]
+			require.Equal(t, test.fused, fused)
+		})
+	}
 }
