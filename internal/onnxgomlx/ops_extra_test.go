@@ -377,4 +377,28 @@ func TestNumericConstantAttributes(t *testing.T) {
 			}, []any{tc.want}, 0)
 		})
 	}
+
+	// Empty list attributes are valid 1D shape-[0] constants in ONNX.
+	for _, tc := range []struct {
+		name      string
+		attr      *protos.AttributeProto
+		wantDType dtypes.DType
+	}{
+		{"empty_value_ints", &protos.AttributeProto{Name: "value_ints", Type: protos.AttributeProto_INTS}, dtypes.Int64},
+		{"empty_value_floats", &protos.AttributeProto{Name: "value_floats", Type: protos.AttributeProto_FLOATS}, dtypes.Float32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backend, err := gobackend.New("")
+			require.NoError(t, err)
+			defer backend.Finalize()
+			exec := MustNewExec(backend, func(g *Graph) *Node {
+				node := &protos.NodeProto{OpType: "Constant", Output: []string{"v"}, Attribute: []*protos.AttributeProto{tc.attr}}
+				return convertTestNode(m, g, node, nil)[0]
+			})
+			defer exec.Finalize()
+			got := exec.MustExec1()
+			defer got.FinalizeAll()
+			require.Equal(t, shapes.Make(tc.wantDType, 0), got.Shape())
+		})
+	}
 }

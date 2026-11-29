@@ -281,7 +281,7 @@ func (m *Model) inferShapeForNameDepth(name string, depth int) shapes.Shape {
 			return shapes.Shape{}
 		}
 		depthVal := shapes.DynamicDim
-		if depthInts := m.extractScalarOrInts(node.Input[1]); len(depthInts) == 1 && depthInts[0] > 0 {
+		if depthInts := m.ExtractScalarOrInts(node.Input[1]); len(depthInts) == 1 && depthInts[0] > 0 {
 			depthVal = depthInts[0]
 		}
 		outRank := len(indShape.Dimensions) + 1
@@ -526,10 +526,12 @@ func (m *Model) extractUnsqueezeAxes(node *protos.NodeProto) []int {
 	if len(node.Input) < 2 {
 		return nil
 	}
-	return m.extractScalarOrInts(node.Input[1])
+	return m.ExtractScalarOrInts(node.Input[1])
 }
 
-func (m *Model) extractScalarOrInts(inputName string) []int {
+// ExtractScalarOrInts extracts integer values from an initializer or Constant node
+// (supporting value, value_int, and value_ints attributes for INT32/INT64 tensors).
+func (m *Model) ExtractScalarOrInts(inputName string) []int {
 	if tp, ok := m.VariableNameToValue[inputName]; ok {
 		return tensorProtoToInts(tp)
 	}

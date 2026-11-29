@@ -231,10 +231,9 @@ func tryMatchDecomposedGelu(m *onnxgomlx.Model, consumers map[string][]*protos.N
 	for _, n := range consumersOfIn {
 		if (n.OpType == "Div" || n.OpType == "Mul") && divOrMulSqrt == nil {
 			other := onnxgraph.OtherBinaryOpInput(n, inName)
-			if other != "" && m.IsConstant(other) {
-				val := m.TryGetConstantScalar(other)
-				if (n.OpType == "Div" && n.Input[0] == inName && math.Abs(val-math.Sqrt(2)) < 1e-2) ||
-					(n.OpType == "Mul" && math.Abs(val-1.0/math.Sqrt(2)) < 1e-2) {
+			if val, ok := tryGetConstantScalarOk(m, other); ok {
+				if (n.OpType == "Div" && n.Input[0] == inName && math.Abs(val-math.Sqrt(2)) < 1e-3) ||
+					(n.OpType == "Mul" && math.Abs(val-1.0/math.Sqrt(2)) < 1e-3) {
 					divOrMulSqrt = n
 					continue
 				}
@@ -264,7 +263,7 @@ func tryMatchDecomposedGelu(m *onnxgomlx.Model, consumers map[string][]*protos.N
 		return "", nil, nil, false
 	}
 	otherAdd := onnxgraph.OtherBinaryOpInput(addOneNode, erfNode.Output[0])
-	if otherAdd == "" || !m.IsConstant(otherAdd) || math.Abs(m.TryGetConstantScalar(otherAdd)-1.0) > 1e-4 {
+	if addVal, ok := tryGetConstantScalarOk(m, otherAdd); !ok || addVal != 1.0 {
 		return "", nil, nil, false
 	}
 
@@ -281,14 +280,14 @@ func tryMatchDecomposedGelu(m *onnxgomlx.Model, consumers map[string][]*protos.N
 			return "", nil, nil, false
 		}
 		otherHalf := onnxgraph.OtherBinaryOpInput(mulHalfNode, mulWithX.Output[0])
-		if otherHalf == "" || !m.IsConstant(otherHalf) || math.Abs(m.TryGetConstantScalar(otherHalf)-0.5) > 1e-4 {
+		if halfVal, ok := tryGetConstantScalarOk(m, otherHalf); !ok || halfVal != 0.5 {
 			return "", nil, nil, false
 		}
 		finalMul = mulHalfNode
 	} else {
 		// Variant 2: mulWithX is Mul(x, 0.5).
 		otherHalf := onnxgraph.OtherBinaryOpInput(mulWithX, inName)
-		if otherHalf == "" || !m.IsConstant(otherHalf) || math.Abs(m.TryGetConstantScalar(otherHalf)-0.5) > 1e-4 {
+		if halfVal, ok := tryGetConstantScalarOk(m, otherHalf); !ok || halfVal != 0.5 {
 			return "", nil, nil, false
 		}
 		// Then mulWithX and addOneNode must feed a final Mul

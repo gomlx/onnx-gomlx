@@ -1252,6 +1252,7 @@ func TestDecomposedGELUFusion(t *testing.T) {
 	t.Run("reversed division", func(t *testing.T) {
 		reversed := proto.Clone(graph).(*protos.GraphProto)
 		div := reversed.Node[2]
+		require.Equal(t, "Div", div.OpType)
 		div.Input[0], div.Input[1] = div.Input[1], div.Input[0]
 		runFusedVsUnfused(t, reversed, map[string]*tensors.Tensor{
 			"X": tensors.FromFlatDataAndDimensions(xData, 2, 4),
@@ -1322,10 +1323,21 @@ func TestDecomposedLayerNormFusion(t *testing.T) {
 		assert.Nil(t, buildTestModel(t, modified).DetectedFusions["output"])
 	})
 
-	for _, variant := range []string{"all axes", "non-last axes input", "vector epsilon", "zero epsilon"} {
-		t.Run(variant, func(t *testing.T) {
+	for _, tc := range []struct {
+		variant          string
+		wantFusedOutput  string // empty means no fusion expected
+		skipNumericCheck bool
+	}{
+		{variant: "all axes", wantFusedOutput: ""},
+		{variant: "non-last axes input", wantFusedOutput: "norm"},
+		{variant: "vector epsilon", wantFusedOutput: ""},
+		{variant: "zero epsilon", wantFusedOutput: ""},
+		{variant: "NaN epsilon", wantFusedOutput: "", skipNumericCheck: true},
+		{variant: "+Inf epsilon", wantFusedOutput: ""},
+	} {
+		t.Run(tc.variant, func(t *testing.T) {
 			graph := proto.Clone(graph).(*protos.GraphProto)
-			switch variant {
+			switch tc.variant {
 			case "all axes":
 				graph.Node[0].Attribute = nil
 				graph.Node[3].Attribute = nil
@@ -1337,26 +1349,100 @@ func TestDecomposedLayerNormFusion(t *testing.T) {
 					graph.Node[i].Attribute = nil
 					graph.Node[i].Input = append(graph.Node[i].Input, "axis")
 				}
-			case "vector epsilon", "zero epsilon":
+			case "vector epsilon", "zero epsilon", "NaN epsilon", "+Inf epsilon":
 				for _, tp := range graph.Initializer {
 					if tp.Name == "eps" {
-						tp.FloatData = []float32{0}
-						if variant == "vector epsilon" {
+						switch tc.variant {
+						case "zero epsilon":
+							tp.FloatData = []float32{0}
+						case "vector epsilon":
 							tp.Dims = []int64{4}
 							tp.FloatData = []float32{0.01, 0.25, 1, 2}
+						case "NaN epsilon":
+							tp.FloatData = []float32{float32(math.NaN())}
+						case "+Inf epsilon":
+							tp.FloatData = []float32{float32(math.Inf(1))}
 						}
 					}
 				}
 			}
-			runFusedVsUnfused(t, graph, map[string]*tensors.Tensor{
-				"X": tensors.FromFlatDataAndDimensions(xData, 2, 3, 4),
-			})
+			mVariant := buildTestModel(t, graph)
+			if tc.wantFusedOutput == "" {
+				assert.Empty(t, mVariant.DetectedFusions)
+			} else {
+				assert.NotNil(t, mVariant.DetectedFusions[tc.wantFusedOutput])
+				assert.Nil(t, mVariant.DetectedFusions["output"])
+			}
+			if !tc.skipNumericCheck {
+				runFusedVsUnfused(t, graph, map[string]*tensors.Tensor{
+					"X": tensors.FromFlatDataAndDimensions(xData, 2, 3, 4),
+				})
+			}
 		})
 	}
+
+	// Non-trailing axis on a square [2, 4, 4] input where gamma.Size() == normSize (4 == 4):
+	// gamma/beta must NOT be absorbed into FusedLayerNorm because ONNX Mul/Add broadcasts them
+	// along axis 2, whereas FusedLayerNorm would apply them along the normalized axis 1.
+	t.Run("non-trailing axis square tensor preserves right-aligned gamma", func(t *testing.T) {
+		sqGraph := proto.Clone(graph).(*protos.GraphProto)
+		sqGraph.Input[0] = makeValueInfo("X", []int64{2, 4, 4})
+		sqGraph.Output[0] = makeValueInfo("output", []int64{2, 4, 4})
+		sqGraph.Initializer = append(sqGraph.Initializer, &protos.TensorProto{
+			Name: "axis", DataType: int32(protos.TensorProto_INT64), Dims: []int64{1}, Int64Data: []int64{1},
+		})
+		for _, i := range []int{0, 3} {
+			sqGraph.Node[i].Attribute = nil
+			sqGraph.Node[i].Input = append(sqGraph.Node[i].Input, "axis")
+		}
+		mSq := buildTestModel(t, sqGraph)
+		require.NotNil(t, mSq.DetectedFusions["norm"])
+		require.Nil(t, mSq.DetectedFusions["output"])
+
+		sqData := make([]float32, 2*4*4)
+		for i := range sqData {
+			sqData[i] = float32(i)*0.13 - 1.0
+		}
+		runFusedVsUnfused(t, sqGraph, map[string]*tensors.Tensor{
+			"X": tensors.FromFlatDataAndDimensions(sqData, 2, 4, 4),
+		})
+	})
+
+	// Constant nodes using value_ints (for ReduceMean axes) and value_int (for Pow exponent).
+	t.Run("Constant value_ints axes and value_int exponent", func(t *testing.T) {
+		constGraph := proto.Clone(graph).(*protos.GraphProto)
+		// Drop "two" initializer and replace with Constant(value_int=2) + Constant(value_ints=[-1]).
+		constGraph.Initializer = []*protos.TensorProto{
+			constGraph.Initializer[0],
+			constGraph.Initializer[1],
+			constGraph.Initializer[3],
+		}
+		constNodes := []*protos.NodeProto{
+			{
+				OpType: "Constant", Output: []string{"two"},
+				Attribute: []*protos.AttributeProto{{Name: "value_int", Type: protos.AttributeProto_INT, I: 2}},
+			},
+			{
+				OpType: "Constant", Output: []string{"axes_const"},
+				Attribute: []*protos.AttributeProto{{Name: "value_ints", Type: protos.AttributeProto_INTS, Ints: []int64{-1}}},
+			},
+		}
+		for _, i := range []int{0, 3} {
+			constGraph.Node[i].Attribute = nil
+			constGraph.Node[i].Input = append(constGraph.Node[i].Input, "axes_const")
+		}
+		constGraph.Node = append(constNodes, constGraph.Node...)
+		mConst := buildTestModel(t, constGraph)
+		require.NotNil(t, mConst.DetectedFusions["output"])
+		runFusedVsUnfused(t, constGraph, map[string]*tensors.Tensor{
+			"X": tensors.FromFlatDataAndDimensions(xData, 2, 3, 4),
+		})
+	})
 
 	t.Run("reversed power", func(t *testing.T) {
 		reversed := proto.Clone(graph).(*protos.GraphProto)
 		pow := reversed.Node[2]
+		require.Equal(t, "Pow", pow.OpType)
 		pow.Input[0], pow.Input[1] = pow.Input[1], pow.Input[0]
 		runFusedVsUnfused(t, reversed, map[string]*tensors.Tensor{
 			"X": tensors.FromFlatDataAndDimensions(xData, 2, 3, 4),

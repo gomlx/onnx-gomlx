@@ -1,6 +1,9 @@
 package fusion
 
 import (
+	"math"
+	"slices"
+
 	"github.com/gomlx/compute-onnx/support/protos"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/ml/model"
@@ -154,9 +157,9 @@ func tryMatchDecomposedLayerNorm(m *onnxgomlx.Model, consumers map[string][]*pro
 	var divNode *protos.NodeProto
 
 	for _, c := range subConsumers {
-    if c.OpType == "Pow" && len(c.Input) == 2 && c.Input[0] == subOut {
-      other := c.Input[1]
-      if other != "" && m.IsConstant(other) && m.TryGetConstantScalar(other) == 2 {
+		if c.OpType == "Pow" && len(c.Input) == 2 && c.Input[0] == subOut {
+			other := c.Input[1]
+			if exp, ok := tryGetConstantScalarOk(m, other); ok && exp == 2 {
 				varInputNode = c
 				continue
 			}
@@ -189,11 +192,11 @@ func tryMatchDecomposedLayerNorm(m *onnxgomlx.Model, consumers map[string][]*pro
 		return nil
 	}
 	epsName := onnxgraph.OtherBinaryOpInput(addEpsNode, varMeanNode.Output[0])
-	if epsName == "" || !m.IsConstant(epsName) {
+	if epsName == "" {
 		return nil
 	}
 	epsilon, ok := tryGetConstantScalarOk(m, epsName)
-	if !ok || epsilon <= 0 {
+	if !ok || math.IsNaN(epsilon) || math.IsInf(epsilon, 0) || epsilon <= 0 {
 		return nil
 	}
 
@@ -230,11 +233,13 @@ func tryMatchDecomposedLayerNorm(m *onnxgomlx.Model, consumers map[string][]*pro
 	var weightName, biasName string
 	externalInputs := []string{xName}
 
-	// Check optional Mul(weight)
+	// Check optional Mul(weight). Only absorb gamma/beta when axes form a contiguous
+	// trailing suffix and the parameter shape matches those normalized axes; otherwise
+	// leave Mul/Add outside the fused LayerNorm so ONNX right-aligned broadcasting applies.
 	mulWeightNode := onnxgraph.SoleConsumer(consumers, currOut)
 	if mulWeightNode != nil && mulWeightNode.OpType == "Mul" && len(mulWeightNode.Output) > 0 {
 		wName := onnxgraph.OtherBinaryOpInput(mulWeightNode, currOut)
-		if wName != "" && m.IsConstant(wName) {
+		if wName != "" && m.IsConstant(wName) && layerNormAffineMatchesAxes(m, xName, axes, wName) {
 			weightName = wName
 			internalNodes[mulWeightNode] = true
 			internalOutputs[currOut] = true
@@ -245,7 +250,7 @@ func tryMatchDecomposedLayerNorm(m *onnxgomlx.Model, consumers map[string][]*pro
 			addBiasNode := onnxgraph.SoleConsumer(consumers, currOut)
 			if addBiasNode != nil && addBiasNode.OpType == "Add" && len(addBiasNode.Output) > 0 {
 				bName := onnxgraph.OtherBinaryOpInput(addBiasNode, currOut)
-				if bName != "" && m.IsConstant(bName) {
+				if bName != "" && m.IsConstant(bName) && layerNormAffineMatchesAxes(m, xName, axes, bName) {
 					biasName = bName
 					internalNodes[addBiasNode] = true
 					internalOutputs[currOut] = true
@@ -274,6 +279,65 @@ func tryMatchDecomposedLayerNorm(m *onnxgomlx.Model, consumers map[string][]*pro
 	}
 }
 
+// layerNormAffineMatchesAxes reports whether paramName can be safely passed as gamma/beta
+// to nn.LayerNorm for input xName normalized over axes. FusedLayerNorm indexes gamma/beta
+// across the normalized axes, whereas ONNX Mul/Add broadcasts right-aligned, so both agree
+// only when axes form a contiguous trailing suffix matching paramShape.
+func layerNormAffineMatchesAxes(m *onnxgomlx.Model, xName string, axes []int, paramName string) bool {
+	if len(axes) == 0 {
+		return false
+	}
+	paramShape := m.InferShapeForName(paramName)
+	if paramShape.Dimensions == nil {
+		return false
+	}
+	k := len(axes)
+	if len(paramShape.Dimensions) != k {
+		return false
+	}
+
+	xShape := m.InferShapeForName(xName)
+	if xShape.Dimensions != nil {
+		rank := len(xShape.Dimensions)
+		if k > rank {
+			return false
+		}
+		normAxes := make([]int, k)
+		for i, a := range axes {
+			if a < 0 {
+				a += rank
+			}
+			if a < 0 || a >= rank {
+				return false
+			}
+			normAxes[i] = a
+		}
+		slices.Sort(normAxes)
+		start := rank - k
+		for i, a := range normAxes {
+			if a != start+i {
+				return false
+			}
+			xDim := xShape.Dimensions[a]
+			pDim := paramShape.Dimensions[i]
+			if xDim >= 0 && pDim >= 0 && xDim != pDim {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Unknown x rank: only accept explicit negative trailing suffix [-k, ..., -1].
+	negAxes := slices.Clone(axes)
+	slices.Sort(negAxes)
+	for i, a := range negAxes {
+		if a != -k+i {
+			return false
+		}
+	}
+	return true
+}
+
 func layerNormAxes(m *onnxgomlx.Model, node *protos.NodeProto) []int {
 	if onnxgomlx.GetIntAttrOr(node, "keepdims", 1) != 1 {
 		return nil
@@ -281,27 +345,7 @@ func layerNormAxes(m *onnxgomlx.Model, node *protos.NodeProto) []int {
 	if len(node.Input) < 2 || node.Input[1] == "" {
 		return onnxgomlx.GetIntsAttrOr(node, "axes", nil)
 	}
-	constant := m.VariableNameToValue[node.Input[1]]
-	if constant == nil {
-		producer := m.NodeOutputToNode[node.Input[1]]
-		if producer == nil || producer.OpType != "Constant" {
-			return nil
-		}
-		for _, attr := range producer.Attribute {
-			if attr.Name == "value" {
-				constant = attr.T
-			}
-		}
-	}
-	if constant == nil {
-		return nil
-	}
-	values := extractInt64SliceFromTensor(constant)
-	axes := make([]int, len(values))
-	for i, value := range values {
-		axes[i] = int(value)
-	}
-	return axes
+	return m.ExtractScalarOrInts(node.Input[1])
 }
 
 func equalIntSlices(a, b []int) bool {

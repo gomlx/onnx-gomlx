@@ -417,13 +417,13 @@ func convertConstant(m *Model, node *protos.NodeProto, g *Graph) *Node {
 			return Const(g, attr.F)
 		case "value_floats":
 			assertNodeAttrType(node, attr, protos.AttributeProto_FLOATS)
-			return Const(g, attr.Floats)
+			return Const(g, tensors.FromFlatDataAndDimensions(attr.Floats, len(attr.Floats)))
 		case "value_int":
 			assertNodeAttrType(node, attr, protos.AttributeProto_INT)
 			return Const(g, attr.I)
 		case "value_ints":
 			assertNodeAttrType(node, attr, protos.AttributeProto_INTS)
-			return Const(g, attr.Ints)
+			return Const(g, tensors.FromFlatDataAndDimensions(attr.Ints, len(attr.Ints)))
 		}
 	}
 	valueAttr := GetNodeAttr(node, "value", true)

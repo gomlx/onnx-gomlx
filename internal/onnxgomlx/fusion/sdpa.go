@@ -280,7 +280,10 @@ func sdpaTryMatch(m *onnxgomlx.Model, matmul1 *protos.NodeProto) *sdpaCandidate 
 
 	switch scaleConsumer.OpType {
 	case "Div":
-		// Post-scaled: MatMul → Div
+		// Post-scaled: MatMul → Div(qk, divisor)
+		if len(scaleConsumer.Input) < 2 || scaleConsumer.Input[0] != m1Out {
+			return nil
+		}
 		scale, scaleNodeName = sdpaExtractScaleFromDiv(m, scaleConsumer)
 		isDivScale = true
 		scaleNode = scaleConsumer
