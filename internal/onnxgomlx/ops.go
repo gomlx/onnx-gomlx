@@ -79,6 +79,21 @@ func (m *Model) onnxImplicitFloatPromotion(n *Node) *Node {
 	return ConvertDType(n, dtypes.Float32)
 }
 
+// Before opset 7 an explicit axis aligns the start of rhs inside lhs.
+func (m *Model) convertArithmetic(node *protos.NodeProto, fn gomlxBinaryOp, lhs, rhs *Node) *Node {
+	if GetIntAttrOr(node, "broadcast", 0) == 1 && m.GetOpsetVersion(7) < 7 && GetNodeAttr(node, "axis", false) != nil {
+		axis := GetIntAttrOr(node, "axis", 0)
+		if axis < 0 || axis > lhs.Rank()-rhs.Rank() {
+			exceptions.Panicf("%s: invalid broadcast axis %d for ranks %d and %d", node.OpType, axis, lhs.Rank(), rhs.Rank())
+		}
+		trailing := lhs.Rank() - rhs.Rank() - axis
+		for range trailing {
+			rhs = InsertAxes(rhs, -1)
+		}
+	}
+	return m.convertBinaryOp(fn, lhs, rhs)
+}
+
 // convertBinaryOp applies ONNX broadcasting rule before calling the fn.
 //
 // It differs from GoMLX and XLA in that it automatically prepend 1-dimensional axes to

@@ -347,6 +347,13 @@ func (m *Model) inferShapeForNameDepth(name string, depth int) shapes.Shape {
 		if cur.Dimensions == nil {
 			return shapes.Shape{}
 		}
+		switch node.OpType {
+		case "Add", "Sub", "Mul", "Div":
+			if m.GetOpsetVersion(7) < 7 {
+				// Legacy arithmetic broadcasts only the right operand into the left shape.
+				return cur
+			}
+		}
 		for i := 1; i < len(node.Input); i++ {
 			next := m.inferShapeForNameDepth(node.Input[i], depth+1)
 			if next.Dimensions == nil {

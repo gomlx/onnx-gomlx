@@ -1,3 +1,7 @@
+## Unreleased
+
+- Honor explicit broadcast axes on opset 1–6 Add, Sub, Mul and Div.
+
 ## v0.5.38 - 2026-11-29
 
 - 2026/11/29
