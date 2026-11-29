@@ -1248,6 +1248,16 @@ func TestDecomposedGELUFusion(t *testing.T) {
 	runFusedVsUnfused(t, graph, map[string]*tensors.Tensor{
 		"X": tensors.FromFlatDataAndDimensions(xData, 2, 4),
 	})
+
+	t.Run("reversed division", func(t *testing.T) {
+		reversed := proto.Clone(graph).(*protos.GraphProto)
+		div := reversed.Node[2]
+		div.Input[0], div.Input[1] = div.Input[1], div.Input[0]
+		runFusedVsUnfused(t, reversed, map[string]*tensors.Tensor{
+			"X": tensors.FromFlatDataAndDimensions(xData, 2, 4),
+		})
+		assert.Nil(t, buildTestModel(t, reversed).DetectedFusions["output"])
+	})
 }
 
 func TestDecomposedLayerNormFusion(t *testing.T) {
@@ -1310,6 +1320,47 @@ func TestDecomposedLayerNormFusion(t *testing.T) {
 		modified := proto.Clone(graph).(*protos.GraphProto)
 		modified.Initializer[2] = makeScalarFloatTensorProto("two", math.Nextafter32(2, 3))
 		assert.Nil(t, buildTestModel(t, modified).DetectedFusions["output"])
+
+  for _, variant := range []string{"all axes", "non-last axes input", "vector epsilon", "zero epsilon"} {
+		t.Run(variant, func(t *testing.T) {
+			graph := proto.Clone(graph).(*protos.GraphProto)
+			switch variant {
+			case "all axes":
+				graph.Node[0].Attribute = nil
+				graph.Node[3].Attribute = nil
+			case "non-last axes input":
+				graph.Initializer = append(graph.Initializer, &protos.TensorProto{
+					Name: "axis", DataType: int32(protos.TensorProto_INT64), Dims: []int64{1}, Int64Data: []int64{1},
+				})
+				for _, i := range []int{0, 3} {
+					graph.Node[i].Attribute = nil
+					graph.Node[i].Input = append(graph.Node[i].Input, "axis")
+				}
+			case "vector epsilon", "zero epsilon":
+				for _, tp := range graph.Initializer {
+					if tp.Name == "eps" {
+						tp.FloatData = []float32{0}
+						if variant == "vector epsilon" {
+							tp.Dims = []int64{4}
+							tp.FloatData = []float32{0.01, 0.25, 1, 2}
+						}
+					}
+				}
+			}
+			runFusedVsUnfused(t, graph, map[string]*tensors.Tensor{
+				"X": tensors.FromFlatDataAndDimensions(xData, 2, 3, 4),
+			})
+		})
+	}
+  
+	t.Run("reversed power", func(t *testing.T) {
+		reversed := proto.Clone(graph).(*protos.GraphProto)
+		pow := reversed.Node[2]
+		pow.Input[0], pow.Input[1] = pow.Input[1], pow.Input[0]
+		runFusedVsUnfused(t, reversed, map[string]*tensors.Tensor{
+			"X": tensors.FromFlatDataAndDimensions(xData, 2, 3, 4),
+		})
+		assert.Nil(t, buildTestModel(t, reversed).DetectedFusions["output"])
 	})
 }
 
@@ -1599,4 +1650,32 @@ func TestSDPAExpandedKeyPaddingMask(t *testing.T) {
 		"V_bshd":         tensors.FromFlatDataAndDimensions(vData, int(batch), int(seqLen), int(numHeads), int(headDim)),
 		"attention_mask": tensors.FromFlatDataAndDimensions(maskData, int(batch), int(seqLen)),
 	})
+}
+
+func TestSDPASoftmaxDefaultAxis(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		version      int64
+		explicitLast bool
+		fused        bool
+	}{
+		{"legacy omitted", 11, false, false},
+		{"legacy last", 11, true, true},
+		{"modern omitted", 13, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			graph := makeSDPAGraph(nil)
+			if !test.explicitLast {
+				graph.Node[3].Attribute = nil
+			}
+			content, err := proto.Marshal(&protos.ModelProto{
+				Graph: graph, OpsetImport: []*protos.OperatorSetIdProto{{Version: test.version}},
+			})
+			require.NoError(t, err)
+			m, err := onnxgomlx.Parse(content)
+			require.NoError(t, err)
+			_, fused := m.DetectedFusions["output"]
+			require.Equal(t, test.fused, fused)
+		})
+	}
 }
