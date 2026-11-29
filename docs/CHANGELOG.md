@@ -1,69 +1,119 @@
-# 2026/11/29
+- 2026/11/29
+  - Improved `Constant` attribute handling and fusion matcher correctness across SDPA, LayerNorm, and GELU (PRs #136, #137, #138, #139, #140, #141):
+    - **SDPA Softmax axis & shape inference (#136, #141)**: Respected pre-opset-13 `Softmax` default axis (`1` vs `-1`) in SDPA / QuantizedSDPA fusion, added `isLastRank` (returning `onnxgomlx.ErrShapeUnknown` when shape is unknown for non-negative axes) to accept both `-1` and positive `rank-1` axes, and added `MatMul`, `MatMulInteger`, and `DynamicQuantizeLinear` shape inference (plus dynamic-vs-static narrowing in `broadcastDimensions`) in `internal/onnxgomlx/shapes.go`.
+    - **Numeric `Constant` attributes (#137, #141)**: Added `convertConstant` support for `value_float`, `value_floats`, `value_int`, and `value_ints` (including empty 1D shape-`[0]` lists), and extended `ConstantNodeToScalar` and `tryGetConstantScalarOkDepth` to handle `value_int` and single-element `value_floats`/`value_ints`.
+    - **Operand ordering in fusion matchers (#138, #141)**: Enforced left-hand dynamic input ordering for `Div(x, sqrt(2))` in decomposed GELU, `Pow(diff, 2)` in decomposed LayerNorm, and post-scale `Div(qk, divisor)` in SDPA.
+    - **LayerNorm reduction, epsilon, exponent, and affine guards (#139, #140, #141)**: Validated `ReduceMean` `keepdims=1` and input-form/attribute `axes` via `Model.ExtractScalarOrInts` (rejecting omitted all-axes reductions); required finite positive scalar `epsilon` (rejecting vector, zero, negative, `NaN`, and `±Inf` values); required exact `== 2` variance exponent in LayerNorm (and exact `1.0`/`0.5` constants with `tryGetConstantScalarOk` in decomposed GELU); and guarded `Mul(gamma)`/`Add(beta)` absorption in `tryMatchDecomposedLayerNorm` so non-trailing or mismatched-shape affine parameters stay outside `nn.LayerNorm` with ONNX right-aligned broadcasting.
 
-- Improved `Constant` attribute handling and fusion matcher correctness across SDPA, LayerNorm, and GELU (PRs #136, #137, #138, #139, #140, #141):
-  - **SDPA Softmax axis & shape inference (#136, #141)**: Respected pre-opset-13 `Softmax` default axis (`1` vs `-1`) in SDPA / QuantizedSDPA fusion, added `isLastRank` (returning `onnxgomlx.ErrShapeUnknown` when shape is unknown for non-negative axes) to accept both `-1` and positive `rank-1` axes, and added `MatMul`, `MatMulInteger`, and `DynamicQuantizeLinear` shape inference (plus dynamic-vs-static narrowing in `broadcastDimensions`) in `internal/onnxgomlx/shapes.go`.
-  - **Numeric `Constant` attributes (#137, #141)**: Added `convertConstant` support for `value_float`, `value_floats`, `value_int`, and `value_ints` (including empty 1D shape-`[0]` lists), and extended `ConstantNodeToScalar` and `tryGetConstantScalarOkDepth` to handle `value_int` and single-element `value_floats`/`value_ints`.
-  - **Operand ordering in fusion matchers (#138, #141)**: Enforced left-hand dynamic input ordering for `Div(x, sqrt(2))` in decomposed GELU, `Pow(diff, 2)` in decomposed LayerNorm, and post-scale `Div(qk, divisor)` in SDPA.
-  - **LayerNorm reduction, epsilon, exponent, and affine guards (#139, #140, #141)**: Validated `ReduceMean` `keepdims=1` and input-form/attribute `axes` via `Model.ExtractScalarOrInts` (rejecting omitted all-axes reductions); required finite positive scalar `epsilon` (rejecting vector, zero, negative, `NaN`, and `±Inf` values); required exact `== 2` variance exponent in LayerNorm (and exact `1.0`/`0.5` constants with `tryGetConstantScalarOk` in decomposed GELU); and guarded `Mul(gamma)`/`Add(beta)` absorption in `tryMatchDecomposedLayerNorm` so non-trailing or mismatched-shape affine parameters stay outside `nn.LayerNorm` with ONNX right-aligned broadcasting.
+- 2026/11/27
+  - Added unified opt-in (`-modeltests`) end-to-end ONNX model parity test suite under `modeltests/` with direct ONNX Runtime (ORT) ground truth (`docs/ModelTests.md`):
+    - Supports multi-backend matrices (`-backends="go;go:ops_sequential;xla:cpu;onnx:cpu"`), both static and dynamic-axis (`WithDynamicAxes`) compilation modes (`-mode=both|static|dynamic`), tier/tag/cache filters (`-max_tier`, `-tag`, `-cached_only`, `-strict`, `-set`), and per-model peak RSS / Go heap / latency summary tables.
+    - Added isolated Go/ORT ground-truth generator in `modeltests/internal/generators/ort/` (own `go.mod` using `yalue/onnxruntime_go` directly without `onnx-gomlx` conversion).
+    - Populated ORT golden `testdata/` (~600 KiB total) for 14 diverse models (16 variants): `knights-all-minilm-l6-v2`, `sentence-transformers-all-minilm-l6-v2` (`fp32`, `qint8_avx512`, `quint8_avx2`), `all-mpnet-base-v2`, `distilbert-sst2`, `roberta-go-emotions`, `distilbert-ner`, `jina-reranker-v1-tiny-en`, `deberta-v3-zeroshot`, `iris-decision-tree`, `resnet50`, `inception-v3`, `dino-vits16`, `segformer-b0`, and `wav2vec2-base-q4`.
 
-# 2026/11/27
+## v0.5.37 - 2026/11/24
 
-- Added unified opt-in (`-modeltests`) end-to-end ONNX model parity test suite under `modeltests/` with direct ONNX Runtime (ORT) ground truth (`docs/ModelTests.md`):
-  - Supports multi-backend matrices (`-backends="go;go:ops_sequential;xla:cpu;onnx:cpu"`), both static and dynamic-axis (`WithDynamicAxes`) compilation modes (`-mode=both|static|dynamic`), tier/tag/cache filters (`-max_tier`, `-tag`, `-cached_only`, `-strict`, `-set`), and per-model peak RSS / Go heap / latency summary tables.
-  - Added isolated Go/ORT ground-truth generator in `modeltests/internal/generators/ort/` (own `go.mod` using `yalue/onnxruntime_go` directly without `onnx-gomlx` conversion).
-  - Populated ORT golden `testdata/` (~600 KiB total) for 14 diverse models (16 variants): `knights-all-minilm-l6-v2`, `sentence-transformers-all-minilm-l6-v2` (`fp32`, `qint8_avx512`, `quint8_avx2`), `all-mpnet-base-v2`, `distilbert-sst2`, `roberta-go-emotions`, `distilbert-ner`, `jina-reranker-v1-tiny-en`, `deberta-v3-zeroshot`, `iris-decision-tree`, `resnet50`, `inception-v3`, `dino-vits16`, `segformer-b0`, and `wav2vec2-base-q4`.
+- 2026/11/24
+  - Added sentinel-to-boolean attention mask conversion in SDPA fusion (`internal/onnxgomlx/fusion/sdpa_mask.go`, wired into `sdpa.go` and `quantized_sdpa.go`):
+    - Recognizes structured ONNX additive mask-builder subgraphs using hard masking sentinels (`<= -1e4`, `-65504`, `-1e9`, `float32`/`bfloat16` min, `-Inf`) — including `Where(cond, sentinel, 0)` / `Where(cond, 0, sentinel)` / `Where(Cast(bool, x), sentinel, x)` (HuggingFace MiniLM/RoBERTa, `Expand(0)` / `ConstantOfShape`), `Mul(Sub(1, x), sentinel)` / `Mul(Sub(x, 1), +sentinel)` (classic BERT/RoBERTa), `Mul(Cast(float, boolOrInverted), sentinel)`, float-to-float `Cast` wrappers, and combined `Add`/`Min` of two sentinel masks — and emits a shared `Bool` attention mask directly for `attention.Core` / `FusedScaledDotProductAttention`.
+    - Preserves arbitrary float additive masks and small/non-sentinel biases unchanged so exact additive semantics are maintained, while allowing backends (such as `gobackend`'s `sdpaTrimBoolKeyMask`) to skip padded KV positions losslessly.
 
-# 2026/11/24
+## v0.5.36 - 2026/11/21
 
-- Added sentinel-to-boolean attention mask conversion in SDPA fusion (`internal/onnxgomlx/fusion/sdpa_mask.go`, wired into `sdpa.go` and `quantized_sdpa.go`):
-  - Recognizes structured ONNX additive mask-builder subgraphs using hard masking sentinels (`<= -1e4`, `-65504`, `-1e9`, `float32`/`bfloat16` min, `-Inf`) — including `Where(cond, sentinel, 0)` / `Where(cond, 0, sentinel)` / `Where(Cast(bool, x), sentinel, x)` (HuggingFace MiniLM/RoBERTa, `Expand(0)` / `ConstantOfShape`), `Mul(Sub(1, x), sentinel)` / `Mul(Sub(x, 1), +sentinel)` (classic BERT/RoBERTa), `Mul(Cast(float, boolOrInverted), sentinel)`, float-to-float `Cast` wrappers, and combined `Add`/`Min` of two sentinel masks — and emits a shared `Bool` attention mask directly for `attention.Core` / `FusedScaledDotProductAttention`.
-  - Preserves arbitrary float additive masks and small/non-sentinel biases unchanged so exact additive semantics are maintained, while allowing backends (such as `gobackend`'s `sdpaTrimBoolKeyMask`) to skip padded KV positions losslessly.
+## v0.5.35 - 2026/11/19
 
-# 2026/11/18
+- 2026/11/18
+  - Updated `convertQuantizedSDPA` (`internal/onnxgomlx/fusion/quantized_sdpa.go`) to call `nn.FusedScaledDotProductAttention` with `nn.FusedSDPAConfig` instead of removed `graph.Internal*` / `graph.Backend*` APIs.
 
-- Updated `convertQuantizedSDPA` (`internal/onnxgomlx/fusion/quantized_sdpa.go`) to call `nn.FusedScaledDotProductAttention` with `nn.FusedSDPAConfig` instead of removed `graph.Internal*` / `graph.Backend*` APIs.
+## v0.5.34 - 2026/11/17
 
-# 2026/11/17
+- 2026/11/17
+  - Updated `RandomNormalLike` (`internal/onnxgomlx/ops_random.go`) to pass `graph.RNGDefault` explicitly to `RNGStateFromSeedForGraph`, `RNGStateForGraph`, and `RandomNormal`, and updated `github.com/gomlx/{gomlx,compute,compute-onnx,go-xla,go-darwinml}` in `go.mod`.
+  - Fixed `GridSample` dynamic/static batch alignment (`internal/onnxgomlx/ops_grid_sample.go` and `internal/onnxgomlx/shapes.go`) when one of `X` or `grid` has a static batch dimension and the other has a dynamic batch dimension (e.g., from an inferred `Reshape`), or when both have distinct dynamic batch axis names.
+  - Added ONNX Runtime `com.microsoft::GatherBlockQuantized` conversion for 2/4/8-bit block-quantized embedding tables via `nn.QuantizedGather` (`internal/onnxgomlx/ops_gather_block_quantized.go`, using `PackedDType` for bit-packed `Uint8` tables) with shape inference (`internal/onnxgomlx/shapes.go`), optional `zero_points`, negative index normalization, non-divisible `block_size`, and `Float16`/`BFloat16`/`Float32` scales.
+  - Updated `github.com/gomlx/compute`, `github.com/gomlx/gomlx`, `github.com/gomlx/compute-onnx`, `github.com/gomlx/go-xla`, and `github.com/gomlx/go-darwinml` dependencies in `go.mod`.
+  - Fixed constant materialization of `Shape` and `Size` subgraphs for ONNX inputs with symbolic dimensions when `CallGraph` is compiled with concrete GoMLX input shapes (PR #125):
+    - Passed `convertedOutputs` into `Model.nonConstantDependencies` (with nil-guards and short-circuiting for already-folded `Constant` nodes with `ConstantValue() != nil`) so static XLA/Go compilations materialize concrete input shapes instead of falling back to dynamic ops or panicking in static-only ops (`Tile`, `Split`, `Pad`, `CumSum`, etc.).
+    - Added `InputsAsConstants` handling in `recursiveMaterializeConstantExpression` for constant inputs larger than `MinConstValueSizeToKeep`.
+    - Extracted `NonZero` into `internal/onnxgomlx/ops_non_zero.go` and updated `convertNonZero` to fold constant expressions using `convertedOutputs` directly.
+    - Added constant folding and materialization for `Gather(Shape(x), const_indices)` whenever all gathered axes of `x` are static, even when other axes of `x` (such as `batch` or `seq`) are dynamic at `Parse` time (e.g. SDPA attention scale `1 / Sqrt(Cast(Gather(Shape(Q), -1)))`) or during `WithDynamicAxes` execution.
 
-- Updated `RandomNormalLike` (`internal/onnxgomlx/ops_random.go`) to pass `graph.RNGDefault` explicitly to `RNGStateFromSeedForGraph`, `RNGStateForGraph`, and `RandomNormal`, and updated `github.com/gomlx/{gomlx,compute,compute-onnx,go-xla,go-darwinml}` in `go.mod`.
-- Fixed `GridSample` dynamic/static batch alignment (`internal/onnxgomlx/ops_grid_sample.go` and `internal/onnxgomlx/shapes.go`) when one of `X` or `grid` has a static batch dimension and the other has a dynamic batch dimension (e.g., from an inferred `Reshape`), or when both have distinct dynamic batch axis names.
-- Added ONNX Runtime `com.microsoft::GatherBlockQuantized` conversion for 2/4/8-bit block-quantized embedding tables via `nn.QuantizedGather` (`internal/onnxgomlx/ops_gather_block_quantized.go`, using `PackedDType` for bit-packed `Uint8` tables) with shape inference (`internal/onnxgomlx/shapes.go`), optional `zero_points`, negative index normalization, non-divisible `block_size`, and `Float16`/`BFloat16`/`Float32` scales.
-- Updated `github.com/gomlx/compute`, `github.com/gomlx/gomlx`, `github.com/gomlx/compute-onnx`, `github.com/gomlx/go-xla`, and `github.com/gomlx/go-darwinml` dependencies in `go.mod`.
-- Fixed constant materialization of `Shape` and `Size` subgraphs for ONNX inputs with symbolic dimensions when `CallGraph` is compiled with concrete GoMLX input shapes (PR #125):
-  - Passed `convertedOutputs` into `Model.nonConstantDependencies` (with nil-guards and short-circuiting for already-folded `Constant` nodes with `ConstantValue() != nil`) so static XLA/Go compilations materialize concrete input shapes instead of falling back to dynamic ops or panicking in static-only ops (`Tile`, `Split`, `Pad`, `CumSum`, etc.).
-  - Added `InputsAsConstants` handling in `recursiveMaterializeConstantExpression` for constant inputs larger than `MinConstValueSizeToKeep`.
-  - Extracted `NonZero` into `internal/onnxgomlx/ops_non_zero.go` and updated `convertNonZero` to fold constant expressions using `convertedOutputs` directly.
-  - Added constant folding and materialization for `Gather(Shape(x), const_indices)` whenever all gathered axes of `x` are static, even when other axes of `x` (such as `batch` or `seq`) are dynamic at `Parse` time (e.g. SDPA attention scale `1 / Sqrt(Cast(Gather(Shape(Q), -1)))`) or during `WithDynamicAxes` execution.
+- 2026/11/16
+  - Aligned dynamic broadcasting and shape-preserving helpers with `gomlx/compute#83` and `gomlx/gomlx#495`:
+    - Simplified `broadcastWithSpecs` (`internal/onnxgomlx/ops_runtime_broadcast.go`) to call `graph.DynamicBroadcastInDim` directly (removing the intermediate `DynamicReshape` axis-renaming workaround) with a zero-op fast path when shapes and axis names already match.
+    - Updated `runtimeBroadcast` to narrow axes paired with any non-unit static dimension (`0` or `> 1`) to `StaticDim` (validating runtime `1`-or-match compatibility) and to preserve shared dynamic axis names on unaffected axes.
+    - Updated `convertMod` and `convertSkipSimplifiedLayerNormalization` to use `runtimeBroadcast`, removed dead `onnxBroadcastToCommonShape`, and extended `reshapeTargetStaticDims` / `runtimeExpand` / `runtimeConstantOfShape` to preserve statically known dimensions from `Shape` and `Concat` shape expressions.
+    - Bumped `github.com/gomlx/compute`, `github.com/gomlx/go-xla`, and `github.com/gomlx/gomlx` dependencies.
+  - Added GitHub Actions CI test workflows (`.github/workflows/`) for `Linux/amd64`, `Linux/arm64`, `Darwin/arm64`, and `Windows/amd64` (standard and `GOEXPERIMENT=simd`), and bumped `github.com/gomlx/compute-onnx` to include Windows `internal/ort` support.
 
-# 2026/11/16
+## v0.5.33 - 2026/11/15
 
-- Aligned dynamic broadcasting and shape-preserving helpers with `gomlx/compute#83` and `gomlx/gomlx#495`:
-  - Simplified `broadcastWithSpecs` (`internal/onnxgomlx/ops_runtime_broadcast.go`) to call `graph.DynamicBroadcastInDim` directly (removing the intermediate `DynamicReshape` axis-renaming workaround) with a zero-op fast path when shapes and axis names already match.
-  - Updated `runtimeBroadcast` to narrow axes paired with any non-unit static dimension (`0` or `> 1`) to `StaticDim` (validating runtime `1`-or-match compatibility) and to preserve shared dynamic axis names on unaffected axes.
-  - Updated `convertMod` and `convertSkipSimplifiedLayerNormalization` to use `runtimeBroadcast`, removed dead `onnxBroadcastToCommonShape`, and extended `reshapeTargetStaticDims` / `runtimeExpand` / `runtimeConstantOfShape` to preserve statically known dimensions from `Shape` and `Concat` shape expressions.
-  - Bumped `github.com/gomlx/compute`, `github.com/gomlx/go-xla`, and `github.com/gomlx/gomlx` dependencies.
-- Added GitHub Actions CI test workflows (`.github/workflows/`) for `Linux/amd64`, `Linux/arm64`, `Darwin/arm64`, and `Windows/amd64` (standard and `GOEXPERIMENT=simd`), and bumped `github.com/gomlx/compute-onnx` to include Windows `internal/ort` support.
+## v0.5.32 - 2026/11/14
 
-# 2026/11/14
+- 2026/11/14
+  - Expanded ONNX operator coverage and dynamic-shape execution (reworking and integrating PR #118):
+    - **New ONNX operators**: `Elu`, `LogSoftmax` (opset `< 13` and `>= 13`), `ReduceLogSumExp`, `OneHot`, `RandomNormalLike` (static and dynamic shapes via `RNGBitGenerator`), `ConvInteger` (exact `Int32` `Convolve` with scalar/per-channel zero points), `ConvTranspose` (1D/2D/3D, groups, strides, dilations, `output_padding`, `output_shape`), `GridSample` (bilinear/nearest, `zeros`/`border`/`reflection`, `align_corners`), `InstanceNormalization` (via `nn.LayerNorm` / `FusedLayerNorm`), `MatMulNBits` (2/4/8-bit block quantization via `nn.QuantizedDense` / `FusedQuantizedDense`), and ONNX-ML `TreeEnsembleClassifier` (multiclass and compact binary with `NONE`/`SOFTMAX`/`LOGISTIC` and `NaN` routing).
+    - **Extended existing operators**: runtime `NonZero` (`graph.NonZero` with `[rank, count]` transposed layout, plus `Float16`/`BFloat16` constant materialization), `MaxPool` spatial `dilations`, `Einsum` ellipsis (`...`) and singleton broadcasting, and `ArgMax`/`ArgMin` `select_last_index`.
+    - **Dynamic-shape execution**: runtime multidirectional broadcasting (`runtimeBroadcast` / `runtimeExpand`) for binary ops, `Where`, `Expand`, `ConstantOfShape`, and batched `MatMul`; runtime `Reshape`, `Slice` (including runtime `starts`/`ends`/`steps`), `Range`, `Pad`, `Flatten`, `Shape`, `Size`, `GlobalAveragePool`, `Gather`, `GatherElements`, `ScatterElements`, `ScatterND`, `Concat`, `QuantizeLinear`, `DequantizeLinear`, and fused `Dense`/`QKVDense`/`QuantizedDense`/`SDPA` axis alignment.
+  - Replaced `UnnamedDynamicDimension` (`shapes.AnonymousAxis`) with `shapes.UniqueAxisName("#onnx")` in `internal/onnxgomlx/dynamicshape.go` so unnamed ONNX dynamic dimensions receive globally unique `#onnx_<n>` axis names that preserve self-identity across downstream graph operations.
 
-- Expanded ONNX operator coverage and dynamic-shape execution (reworking and integrating PR #118):
-  - **New ONNX operators**: `Elu`, `LogSoftmax` (opset `< 13` and `>= 13`), `ReduceLogSumExp`, `OneHot`, `RandomNormalLike` (static and dynamic shapes via `RNGBitGenerator`), `ConvInteger` (exact `Int32` `Convolve` with scalar/per-channel zero points), `ConvTranspose` (1D/2D/3D, groups, strides, dilations, `output_padding`, `output_shape`), `GridSample` (bilinear/nearest, `zeros`/`border`/`reflection`, `align_corners`), `InstanceNormalization` (via `nn.LayerNorm` / `FusedLayerNorm`), `MatMulNBits` (2/4/8-bit block quantization via `nn.QuantizedDense` / `FusedQuantizedDense`), and ONNX-ML `TreeEnsembleClassifier` (multiclass and compact binary with `NONE`/`SOFTMAX`/`LOGISTIC` and `NaN` routing).
-  - **Extended existing operators**: runtime `NonZero` (`graph.NonZero` with `[rank, count]` transposed layout, plus `Float16`/`BFloat16` constant materialization), `MaxPool` spatial `dilations`, `Einsum` ellipsis (`...`) and singleton broadcasting, and `ArgMax`/`ArgMin` `select_last_index`.
-  - **Dynamic-shape execution**: runtime multidirectional broadcasting (`runtimeBroadcast` / `runtimeExpand`) for binary ops, `Where`, `Expand`, `ConstantOfShape`, and batched `MatMul`; runtime `Reshape`, `Slice` (including runtime `starts`/`ends`/`steps`), `Range`, `Pad`, `Flatten`, `Shape`, `Size`, `GlobalAveragePool`, `Gather`, `GatherElements`, `ScatterElements`, `ScatterND`, `Concat`, `QuantizeLinear`, `DequantizeLinear`, and fused `Dense`/`QKVDense`/`QuantizedDense`/`SDPA` axis alignment.
-- Replaced `UnnamedDynamicDimension` (`shapes.AnonymousAxis`) with `shapes.UniqueAxisName("#onnx")` in `internal/onnxgomlx/dynamicshape.go` so unnamed ONNX dynamic dimensions receive globally unique `#onnx_<n>` axis names that preserve self-identity across downstream graph operations.
+- 2026/11/12
+  - Reworked `QuantizedDense` and `QuantizedQKVDense` fusions (`internal/onnxgomlx/fusion/quantized_dense.go` and `quantized_qkv.go`) to keep `DynamicQuantizeLinear` in the graph (so quantized activations, scale, and zero point are computed once and shared across consumers) and emit `nn.QuantizedDense` with `QuantizedDenseConfig` (`XQuantization` and `WeightQuantization`, including support for non-zero weight zero points and GQA `QDim != KVDim`), re-enabling both fusion detectors with exact `DynamicQuantizeLinear` + `MatMulInteger` numerical parity.
 
-# 2026/11/12
+## v0.5.31, v0.5.30 - 2026/11/11
 
-- Reworked `QuantizedDense` and `QuantizedQKVDense` fusions (`internal/onnxgomlx/fusion/quantized_dense.go` and `quantized_qkv.go`) to keep `DynamicQuantizeLinear` in the graph (so quantized activations, scale, and zero point are computed once and shared across consumers) and emit `nn.QuantizedDense` with `QuantizedDenseConfig` (`XQuantization` and `WeightQuantization`, including support for non-zero weight zero points and GQA `QDim != KVDim`), re-enabling both fusion detectors with exact `DynamicQuantizeLinear` + `MatMulInteger` numerical parity.
+## v0.5.29, v0.5.28, v0.5.27 - 2026/11/10
 
-# 2026/09/12
+## v0.5.26 - 2026/11/08
 
-- Enabled `attention.QKVProjection` fusion in ONNX graph conversion for dynamic shapes, delegating directly to `FusedAttentionQKVProjection` instead of falling back to separate `MatMul`, `Slice`, and `Add` nodes.
+## v0.5.25 - 2026/11/06
 
-# 2026/08/17
+## v0.5.24 - 2026/11/05
 
-- Removed `internal/protos`, and instead use `github.com/gomlx/compute-onnx/support/protos`, which is identical
-  (This is because protos register globally their definitions, and we cannot have 2 definitions of the same proto)
+## v0.5.23 - 2026/11/04
+
+## v0.5.22, v0.5.21 - 2026/11/02
+
+## v0.5.20 - 2026/11/01
+
+## v0.5.19, v0.5.18 - 2026/10/31
+
+## v0.5.17 - 2026/10/30
+
+## v0.5.16 - 2026/10/29
+
+## v0.5.15 - 2026/10/25
+
+## v0.5.14 - 2026/10/10
+
+## v0.5.13, v0.5.12 - 2026/09/13
+
+## v0.5.11 - 2026/09/12
+
+- 2026/09/12
+  - Enabled `attention.QKVProjection` fusion in ONNX graph conversion for dynamic shapes, delegating directly to `FusedAttentionQKVProjection` instead of falling back to separate `MatMul`, `Slice`, and `Add` nodes.
+
+## v0.5.10, v0.5.9 - 2026/09/10
+
+## v0.5.8 - 2026/09/08
+
+## v0.5.7 - 2026/09/06
+
+## v0.5.6 - 2026/09/03
+
+## v0.5.5 - 2026/09/01
+
+## v0.5.4 - 2026/08/30
+
+## v0.5.3 - 2026/08/29
+
+- 2026/08/17
+  - Removed `internal/protos`, and instead use `github.com/gomlx/compute-onnx/support/protos`, which is identical
+    (This is because protos register globally their definitions, and we cannot have 2 definitions of the same proto)
+
+## v0.5.2 - 2026/08/02
+
+## v0.5.1 - 2026/07/28
 
 # v0.5.0: Updates for GoMLX v0.28.0
 
