@@ -229,8 +229,12 @@ func (m *Model) convertHardSigmoid(node *protos.NodeProto, inputs []*Node) *Node
 // See ONNX documentation in:
 // https://onnx.ai/onnx/operators/onnx__Selu.html
 func (m *Model) convertSelu(node *protos.NodeProto, inputs []*Node) *Node {
-	alpha := float64(GetFloatAttrOr(node, "alpha", float32(activation.SeluAlpha)))
-	gamma := float64(GetFloatAttrOr(node, "gamma", float32(activation.SeluScale)))
+	defaultAlpha, defaultGamma := float32(activation.SeluAlpha), float32(activation.SeluScale)
+	if m.GetOpsetVersion(6) < 6 {
+		defaultAlpha, defaultGamma = 1.6732, 1.0507
+	}
+	alpha := float64(GetFloatAttrOr(node, "alpha", defaultAlpha))
+	gamma := float64(GetFloatAttrOr(node, "gamma", defaultGamma))
 	x := m.onnxImplicitFloatPromotion(inputs[0])
 	// ONNX attributes are float32; nearby values are still distinct parameters.
 	if alpha == float64(float32(activation.SeluAlpha)) && gamma == float64(float32(activation.SeluScale)) {
