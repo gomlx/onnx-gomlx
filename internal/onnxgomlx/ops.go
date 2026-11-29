@@ -186,7 +186,19 @@ func alignDynamicMatMulOperands(lhs, rhs *Node) (*Node, *Node) {
 //
 // Notice max/min values are optional, hence the special conversion code.
 // Optional inputs in ONNX are represented as empty strings, which result in nil Nodes.
-func (m *Model) convertClip(_ *protos.NodeProto, inputs []*Node) *Node {
+func (m *Model) convertClip(node *protos.NodeProto, inputs []*Node) *Node {
+	if m.GetOpsetVersion(11) < 11 {
+		x := inputs[0]
+		if attr := GetNodeAttr(node, "min", false); attr != nil {
+			assertNodeAttrType(node, attr, protos.AttributeProto_FLOAT)
+			x = MaxScalar(x, attr.F)
+		}
+		if attr := GetNodeAttr(node, "max", false); attr != nil {
+			assertNodeAttrType(node, attr, protos.AttributeProto_FLOAT)
+			x = MinScalar(x, attr.F)
+		}
+		return x
+	}
 	// Check for nil inputs (optional parameters in ONNX can be empty string)
 	hasMin := len(inputs) > 1 && inputs[1] != nil
 	hasMax := len(inputs) > 2 && inputs[2] != nil
