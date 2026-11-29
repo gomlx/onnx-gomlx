@@ -371,7 +371,7 @@ func sdpaTryMatch(m *onnxgomlx.Model, matmul1 *protos.NodeProto) *sdpaCandidate 
 		return nil
 	}
 
-	// Verify softmax axis is -1 (last axis).
+	// Verify softmax acts on the last axis (-1 or rank-1).
 	if !softmaxActsOnLastAxis(m, softmaxNode) {
 		return nil
 	}
@@ -814,12 +814,50 @@ func sdpaLookThroughMulForShapeName(m *onnxgomlx.Model, name string) string {
 	return name
 }
 
+// isLastRank reports whether axis refers to the last axis of node (i.e. -1 or rank(node)-1).
+// Returns onnxgomlx.ErrShapeUnknown if a non-negative axis is given and the node's shape cannot
+// be determined statically.
+func isLastRank(m *onnxgomlx.Model, node *protos.NodeProto, axis int) (bool, error) {
+	if node == nil {
+		return false, onnxgomlx.ErrShapeUnknown
+	}
+	var s shapes.Shape
+	if m != nil {
+		if len(node.Input) > 0 && node.Input[0] != "" {
+			s = m.InferShapeForName(node.Input[0])
+		}
+		if s.Dimensions == nil && len(node.Output) > 0 && node.Output[0] != "" {
+			switch node.OpType {
+			case "", "Softmax", "LogSoftmax", "LayerNormalization":
+				s = m.ShapeForName(node.Output[0])
+			default:
+				if len(node.Input) == 0 {
+					s = m.ShapeForName(node.Output[0])
+				}
+			}
+		}
+	}
+	if axis < 0 {
+		if s.Dimensions != nil && len(s.Dimensions) == 0 {
+			return false, nil
+		}
+		return axis == -1, nil
+	}
+	if s.Dimensions == nil {
+		return false, onnxgomlx.ErrShapeUnknown
+	}
+	rank := len(s.Dimensions)
+	return rank > 0 && axis == rank-1, nil
+}
+
 func softmaxActsOnLastAxis(m *onnxgomlx.Model, node *protos.NodeProto) bool {
 	defaultAxis := -1
 	if m.GetOpsetVersion(13) < 13 {
 		defaultAxis = 1
 	}
-	return onnxgomlx.GetIntAttrOr(node, "axis", defaultAxis) == -1
+	axis := onnxgomlx.GetIntAttrOr(node, "axis", defaultAxis)
+	ok, err := isLastRank(m, node, axis)
+	return err == nil && ok
 }
 
 // sdpaExtractScaleFromDiv extracts the scale factor from a Div node: result = x / divisor → scale = 1/divisor.

@@ -159,7 +159,7 @@ func tryMatchQuantizedSDPA(m *onnxgomlx.Model, matmul1 *protos.NodeProto) *quant
 		return nil
 	}
 
-	// Verify softmax axis is -1 (last axis).
+	// Verify softmax acts on the last axis (-1 or rank-1).
 	if !softmaxActsOnLastAxis(m, softmaxNode) {
 		return nil
 	}

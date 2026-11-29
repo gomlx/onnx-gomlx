@@ -2,11 +2,16 @@ package onnxgomlx
 
 import (
 	"encoding/binary"
+	"slices"
 
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/shapes"
+	"github.com/pkg/errors"
 )
+
+// ErrShapeUnknown is returned when a tensor or node shape cannot be determined statically.
+var ErrShapeUnknown = errors.New("shape is unknown")
 
 // ShapeForName returns the shapes.Shape for a named output, input, or initializer in the ONNX graph.
 // Dynamic dimensions are represented as onnx.DynamicDim.
@@ -181,6 +186,40 @@ func (m *Model) inferShapeForNameDepth(name string, depth int) shapes.Shape {
 			return shapes.Shape{}
 		}
 		return shapes.Shape{DType: dtypes.Int64, Dimensions: []int{len(inShape.Dimensions), shapes.DynamicDim}}
+
+	case "MatMul", "MatMulInteger":
+		if len(node.Input) < 2 {
+			return shapes.Shape{}
+		}
+		aShape := m.inferShapeForNameDepth(node.Input[0], depth+1)
+		bShape := m.inferShapeForNameDepth(node.Input[1], depth+1)
+		outDims, ok := matmulOutputDimensions(aShape.Dimensions, bShape.Dimensions)
+		if !ok {
+			return shapes.Shape{}
+		}
+		dt := aShape.DType
+		if node.OpType == "MatMulInteger" {
+			dt = dtypes.Int32
+		} else if dt == dtypes.InvalidDType {
+			dt = bShape.DType
+		}
+		return shapes.Shape{DType: dt, Dimensions: outDims}
+
+	case "DynamicQuantizeLinear":
+		if len(node.Output) > 1 && name == node.Output[1] {
+			return shapes.Shape{DType: dtypes.Float32, Dimensions: []int{}}
+		}
+		if len(node.Output) > 2 && name == node.Output[2] {
+			return shapes.Shape{DType: dtypes.Uint8, Dimensions: []int{}}
+		}
+		if len(node.Input) == 0 {
+			return shapes.Shape{}
+		}
+		inShape := m.inferShapeForNameDepth(node.Input[0], depth+1)
+		if inShape.Dimensions == nil {
+			return shapes.Shape{}
+		}
+		return shapes.Shape{DType: dtypes.Uint8, Dimensions: slices.Clone(inShape.Dimensions)}
 
 	case "MatMulNBits":
 		if len(node.Input) == 0 {
@@ -429,11 +468,55 @@ func broadcastDimensions(dimsA, dimsB []int) ([]int, bool) {
 			out[i] = dB
 		case dB == 1:
 			out[i] = dA
+		case dA == shapes.DynamicDim:
+			out[i] = dB
+		case dB == shapes.DynamicDim:
+			out[i] = dA
 		default:
 			return nil, false
 		}
 	}
 	return out, true
+}
+
+// matmulOutputDimensions computes the output dimensions of ONNX MatMul / MatMulInteger
+// following NumPy matmul broadcasting rules.
+func matmulOutputDimensions(dimsA, dimsB []int) ([]int, bool) {
+	if len(dimsA) == 0 || len(dimsB) == 0 {
+		return nil, false
+	}
+	rankA, rankB := len(dimsA), len(dimsB)
+	contractA := dimsA[rankA-1]
+	var contractB int
+	if rankB == 1 {
+		contractB = dimsB[0]
+	} else {
+		contractB = dimsB[rankB-2]
+	}
+	if contractA >= 0 && contractB >= 0 && contractA != contractB {
+		return nil, false
+	}
+	switch {
+	case rankA == 1 && rankB == 1:
+		return []int{}, true
+	case rankA == 1:
+		out := make([]int, rankB-1)
+		copy(out, dimsB[:rankB-2])
+		out[rankB-2] = dimsB[rankB-1]
+		return out, true
+	case rankB == 1:
+		return slices.Clone(dimsA[:rankA-1]), true
+	default:
+		batchDims, ok := broadcastDimensions(dimsA[:rankA-2], dimsB[:rankB-2])
+		if !ok {
+			return nil, false
+		}
+		out := make([]int, len(batchDims)+2)
+		copy(out, batchDims)
+		out[len(batchDims)] = dimsA[rankA-2]
+		out[len(batchDims)+1] = dimsB[rankB-1]
+		return out, true
+	}
 }
 
 func (m *Model) extractUnsqueezeAxes(node *protos.NodeProto) []int {

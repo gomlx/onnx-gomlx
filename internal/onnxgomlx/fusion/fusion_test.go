@@ -1596,20 +1596,44 @@ func TestSDPAExpandedKeyPaddingMask(t *testing.T) {
 }
 
 func TestSDPASoftmaxDefaultAxis(t *testing.T) {
+	int64Ptr := func(v int64) *int64 { return &v }
 	for _, test := range []struct {
-		name         string
-		version      int64
-		explicitLast bool
-		fused        bool
+		name           string
+		version        int64
+		axis           *int64
+		stripValueInfo bool
+		fused          bool
 	}{
-		{"legacy omitted", 11, false, false},
-		{"legacy last", 11, true, true},
-		{"modern omitted", 13, false, true},
+		{"legacy omitted", 11, nil, false, false},
+		{"legacy negative last", 11, int64Ptr(-1), false, true},
+		{"legacy positive last", 10, int64Ptr(3), false, true},
+		{"legacy positive last inferred without ValueInfo", 10, int64Ptr(3), true, true},
+		{"legacy non-last positive", 11, int64Ptr(2), false, false},
+		{"modern omitted", 13, nil, false, true},
+		{"modern positive last", 13, int64Ptr(3), false, true},
+		{"modern positive last inferred without ValueInfo", 13, int64Ptr(3), true, true},
+		{"modern non-last positive", 13, int64Ptr(2), false, false},
+		{"modern non-last negative", 13, int64Ptr(-2), false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			graph := makeSDPAGraph(nil)
-			if !test.explicitLast {
-				graph.Node[3].Attribute = nil
+			if test.stripValueInfo {
+				graph.ValueInfo = nil
+			}
+			var softmaxNode *protos.NodeProto
+			for _, n := range graph.Node {
+				if n.OpType == "Softmax" {
+					softmaxNode = n
+					break
+				}
+			}
+			require.NotNil(t, softmaxNode)
+			if test.axis == nil {
+				softmaxNode.Attribute = nil
+			} else {
+				softmaxNode.Attribute = []*protos.AttributeProto{
+					{Name: "axis", Type: protos.AttributeProto_INT, I: *test.axis},
+				}
 			}
 			content, err := proto.Marshal(&protos.ModelProto{
 				Graph: graph, OpsetImport: []*protos.OperatorSetIdProto{{Version: test.version}},
@@ -1621,4 +1645,62 @@ func TestSDPASoftmaxDefaultAxis(t *testing.T) {
 			require.Equal(t, test.fused, fused)
 		})
 	}
+}
+
+func TestIsLastRank(t *testing.T) {
+	graph := &protos.GraphProto{
+		Input: []*protos.ValueInfoProto{
+			makeValueInfo("x4d", []int64{1, 2, 4, 8}),
+			makeValueInfo("x0d", []int64{}),
+		},
+		Node: []*protos.NodeProto{
+			{OpType: "Softmax", Input: []string{"x4d"}, Output: []string{"y4d"}},
+			{OpType: "Softmax", Input: []string{"x0d"}, Output: []string{"y0d"}},
+			{OpType: "Softmax", Input: []string{"unknown_in"}, Output: []string{"unknown_out"}},
+		},
+	}
+	m := &onnxgomlx.Model{Proto: protos.ModelProto{Graph: graph}}
+	require.NoError(t, m.RebuildGraphIndex())
+
+	node4D := graph.Node[0]
+	node0D := graph.Node[1]
+	nodeUnknown := graph.Node[2]
+
+	ok, err := isLastRank(m, node4D, -1)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = isLastRank(m, node4D, 3)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = isLastRank(m, node4D, 2)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	ok, err = isLastRank(m, node4D, -2)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	// Scalar (rank 0) has no axes.
+	ok, err = isLastRank(m, node0D, -1)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	ok, err = isLastRank(m, node0D, 0)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	// Unknown shape: -1 still matches last axis; -2 never does; non-negative returns ErrShapeUnknown.
+	ok, err = isLastRank(m, nodeUnknown, -1)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	ok, err = isLastRank(m, nodeUnknown, -2)
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	ok, err = isLastRank(m, nodeUnknown, 3)
+	require.ErrorIs(t, err, onnxgomlx.ErrShapeUnknown)
+	require.False(t, ok)
 }
