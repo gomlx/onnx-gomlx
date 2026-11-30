@@ -11,6 +11,7 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
+	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/ops"
 	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/passes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

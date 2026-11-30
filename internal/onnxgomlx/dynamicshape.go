@@ -12,7 +12,7 @@ import (
 
 // makeShapeFromProto converts from a tensor proto type to a shapes.Shape.
 func makeShapeFromProto(proto *protos.TypeProto_Tensor) (shape shapes.Shape, err error) {
-	dtype, err := dtypeForONNX(protos.TensorProto_DataType(proto.GetElemType()))
+	dtype, err := DTypeForONNX(protos.TensorProto_DataType(proto.GetElemType()))
 	if err != nil {
 		return shapes.Invalid(), err
 	}

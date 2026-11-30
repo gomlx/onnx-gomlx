@@ -5,8 +5,7 @@ import (
 	"io"
 
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
-	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/fusion"
-	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/passes"
+	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all"
 	"github.com/gomlx/onnx-gomlx/onnx"
 )
 

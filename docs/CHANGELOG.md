@@ -1,4 +1,5 @@
 - 2026/11/30
+  - Refactored ONNX operator converters and shape inferrers out of `internal/onnxgomlx` into domain-specific sub-packages (`internal/onnxgomlx/ops` for standard ONNX ops, `internal/onnxgomlx/microsoft` for `com.microsoft` contrib ops, `internal/onnxgomlx/onnxml` for `ai.onnx.ml` ops) with a unified `OpSpec`/`OpContext` registry (`internal/onnxgomlx/opregistry.go`) and a convenience `internal/onnxgomlx/all` registration package imported by `onnx/parser`.
   - Reshape ONNX `LSTM` peephole weights `P` from `[num_directions, 3*hidden_size]` to `[num_directions, 3, hidden_size]` (PR #147).
   - Supply zero biases in `LSTM` when optional input `B` is omitted, and updated `gomlx` and `go-huggingface` dependencies (PR #146).
   - Honor explicit broadcast axes on opset 1–6 `Add`, `Sub`, `Mul`, and `Div`, and guard fusion matchers against non-suffix legacy broadcast axes (PR #145).

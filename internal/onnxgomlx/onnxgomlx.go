@@ -10,6 +10,7 @@ import (
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/gobackend"
 	"github.com/gomlx/compute/shapes"
+	"github.com/gomlx/gomlx/ml/layers/activation"
 	"github.com/gomlx/gomlx/support/sets"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx/filesreader"
 	"github.com/gomlx/onnx-gomlx/onnx"
@@ -207,9 +208,9 @@ func (m *Model) WithExternalDataReader(reader onnx.ExternalDataReader) onnx.Mode
 	return m
 }
 
-// getExternalDataReader returns the ExternalDataReader for this model, creating it lazily if needed.
+// GetExternalDataReader returns the ExternalDataReader for this model, creating it lazily if needed.
 // Returns nil if the model has no base directory (e.g., parsed from bytes without a file path).
-func (m *Model) getExternalDataReader() onnx.ExternalDataReader {
+func (m *Model) GetExternalDataReader() onnx.ExternalDataReader {
 	if m.ExternalDataReader != nil {
 		return m.ExternalDataReader
 	}
@@ -291,6 +292,19 @@ func (m *Model) PrioritizeFloat16() onnx.Model {
 func (m *Model) ForceApproximateGelu(enabled bool) onnx.Model {
 	m.forceApproximateGelu = enabled
 	return m
+}
+
+// AllowDTypePromotionEnabled reports whether automatic dtype promotion is enabled.
+func (m *Model) AllowDTypePromotionEnabled() bool {
+	return m.allowDTypePromotion
+}
+
+// SeluDefaultAttrs returns the ONNX Selu default (alpha, gamma) for the model's opset.
+func (m *Model) SeluDefaultAttrs() (float32, float32) {
+	if m.GetOpsetVersion(6) < 6 {
+		return 1.6732, 1.0507
+	}
+	return float32(activation.SeluAlpha), float32(activation.SeluScale)
 }
 
 // ForceApproximateGeluEnabled returns whether ForceApproximateGelu is enabled.

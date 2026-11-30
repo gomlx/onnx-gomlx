@@ -1,6 +1,9 @@
+// Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
+
 package onnxgomlx
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/gomlx/exceptions"
@@ -10,8 +13,6 @@ import (
 )
 
 // This file defines importing variables from ONNX and saving them back to the ONNX model file.
-
-// This file defines the methods that build the computation graph using GoMLX.
 
 // VariablesToScope will create variables in the scope (within scope onnx.ModelScope) from
 // all variables present in the model initializer list.
@@ -25,7 +26,7 @@ func (m *Model) VariablesToScope(scope *model.Scope) error {
 		exceptions.Panicf("onnxgomlx.VariablesToScope does not support ONNX SparseTensors")
 	}
 	scope = scope.At(onnx.ModelScope)
-	reader := m.getExternalDataReader()
+	reader := m.GetExternalDataReader()
 	for _, tensorProto := range m.Proto.Graph.Initializer {
 		tensor, err := ONNXTensorToGoMLX(m.Backend, tensorProto, reader)
 		if err != nil {
@@ -106,4 +107,59 @@ func (m *Model) ScopeToONNX(scope *model.Scope) error {
 		}
 	}
 	return nil
+}
+
+// IsZeroInitializer checks if the named tensor in the model's initializers is an
+// all-zeros tensor. Returns false if the name is not found or not all zeros.
+func (m *Model) IsZeroInitializer(name string) bool {
+	tp, found := m.VariableNameToValue[name]
+	if !found || tp == nil {
+		return false
+	}
+
+	// Check raw data first (most common storage).
+	switch {
+	case len(tp.RawData) > 0:
+		for _, b := range tp.RawData {
+			if b != 0 {
+				return false
+			}
+		}
+		return true
+	case len(tp.Int32Data) > 0:
+		for _, v := range tp.Int32Data {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	case len(tp.Int64Data) > 0:
+		for _, v := range tp.Int64Data {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	case len(tp.FloatData) > 0:
+		for _, v := range tp.FloatData {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	case len(tp.DoubleData) > 0:
+		for _, v := range tp.DoubleData {
+			if v != 0 {
+				return false
+			}
+		}
+		return true
+	}
+
+	// Empty tensors have zero elements, including scalars stored with no explicit
+	// data and shapes with a zero-sized dimension such as [batchSize, 0].
+	if len(tp.Dims) == 0 {
+		return true
+	}
+	return slices.Contains(tp.Dims, 0)
 }

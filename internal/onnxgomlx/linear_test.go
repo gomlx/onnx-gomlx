@@ -1,4 +1,4 @@
-package onnxgomlx
+package onnxgomlx_test
 
 import (
 	"fmt"
@@ -9,6 +9,8 @@ import (
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/gomlx/support/testutil"
+	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
+	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all"
 	"github.com/gomlx/onnx-gomlx/onnx"
 	"github.com/stretchr/testify/require"
 
@@ -19,7 +21,7 @@ import (
 // Only a couple of ops tested, but from end-to-end, including if changes can be saved
 // again (ScopeToONNX).
 func TestEndToEnd(t *testing.T) {
-	onnxModel, err := ReadFile("linear_test.onnx")
+	onnxModel, err := onnxgomlx.ReadFile("linear_test.onnx")
 	fmt.Printf("%s\n", onnxModel)
 	require.NoError(t, err)
 	require.Len(t, onnxModel.InputsNames, 1)

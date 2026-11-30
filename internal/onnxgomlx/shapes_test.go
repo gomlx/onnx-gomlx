@@ -1,6 +1,6 @@
 // Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
 
-package onnxgomlx
+package onnxgomlx_test
 
 import (
 	"testing"
@@ -8,6 +8,8 @@ import (
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/shapes"
+	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
+	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all"
 	"github.com/stretchr/testify/require"
 )
 
@@ -139,7 +141,7 @@ func TestInferShapeForMatMulAndMatMulInteger(t *testing.T) {
 					{OpType: tc.opType, Input: []string{"A", "B"}, Output: []string{"Y"}},
 				},
 			}
-			m := &Model{Proto: protos.ModelProto{Graph: graph}}
+			m := &onnxgomlx.Model{Proto: protos.ModelProto{Graph: graph}}
 			require.NoError(t, m.RebuildGraphIndex())
 			got := m.InferShapeForName("Y")
 			if tc.wantDims == nil {
@@ -172,7 +174,7 @@ func TestInferShapeThroughDynamicQuantizeLinearAndMatMulInteger(t *testing.T) {
 			},
 		},
 	}
-	m := &Model{Proto: protos.ModelProto{Graph: graph}}
+	m := &onnxgomlx.Model{Proto: protos.ModelProto{Graph: graph}}
 	require.NoError(t, m.RebuildGraphIndex())
 
 	require.Equal(t, shapes.Shape{DType: dtypes.Uint8, Dimensions: []int{1, 2, 4, 8}}, m.InferShapeForName("Q_u8"))

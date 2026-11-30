@@ -28,7 +28,7 @@ func Shape(proto *protos.TensorProto) (shape shapes.Shape, err error) {
 		err = errors.New("ONNX TensorProto is nil")
 		return
 	}
-	shape.DType, err = dtypeForONNX(protos.TensorProto_DataType(proto.DataType))
+	shape.DType, err = DTypeForONNX(protos.TensorProto_DataType(proto.DataType))
 	if err != nil {
 		return
 	}
@@ -58,7 +58,7 @@ func SparseShape(proto *protos.SparseTensorProto) (shape shapes.Shape, err error
 		err = errors.New("ONNX SparseTensorProto or its components are nil")
 		return
 	}
-	shape.DType, err = dtypeForONNX(protos.TensorProto_DataType(proto.Values.DataType))
+	shape.DType, err = DTypeForONNX(protos.TensorProto_DataType(proto.Values.DataType))
 	if err != nil {
 		return
 	}

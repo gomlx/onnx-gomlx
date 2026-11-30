@@ -1,6 +1,6 @@
 // Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
 
-package onnxgomlx
+package onnxgomlx_test
 
 import (
 	"testing"
@@ -8,6 +8,8 @@ import (
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/gobackend"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
+	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
+	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
 )
@@ -50,7 +52,7 @@ func makeInt64ConstNode(outputName string, dims []int64, values []int64) *protos
 	}
 }
 
-func parseTestGraphProto(t *testing.T, graphProto *protos.GraphProto) *Model {
+func parseTestGraphProto(t *testing.T, graphProto *protos.GraphProto) *onnxgomlx.Model {
 	t.Helper()
 	modelProto := &protos.ModelProto{
 		IrVersion:   9,
@@ -59,7 +61,7 @@ func parseTestGraphProto(t *testing.T, graphProto *protos.GraphProto) *Model {
 	}
 	raw, err := proto.Marshal(modelProto)
 	require.NoError(t, err)
-	m, err := Parse(raw)
+	m, err := onnxgomlx.Parse(raw)
 	require.NoError(t, err)
 	return m
 }
@@ -294,9 +296,9 @@ func TestNonConstantDependenciesNilAndLargeConstInput(t *testing.T) {
 	defer func() { _ = m.Close() }()
 
 	// Nil convertedOutputs map and nil *Node map entry must both be safe and fall back to ONNX metadata.
-	inputs1, _, _ := m.nonConstantDependencies("x_shape", nil)
+	inputs1, _, _ := m.NonConstantDependencies("x_shape", nil)
 	require.Equal(t, []string{"x"}, inputs1)
-	inputs2, _, _ := m.nonConstantDependencies("x_shape", map[string]*Node{"x": nil})
+	inputs2, _, _ := m.NonConstantDependencies("x_shape", map[string]*Node{"x": nil})
 	require.Equal(t, []string{"x"}, inputs2)
 
 	// Configure const_in with 40 ones (>= MinConstValueSizeToKeep=32, so ConstantValue() == nil on its Const node).
