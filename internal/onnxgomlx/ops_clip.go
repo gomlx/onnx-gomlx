@@ -1,3 +1,5 @@
+// Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
+
 package onnxgomlx
 
 import (
@@ -5,13 +7,14 @@ import (
 	. "github.com/gomlx/gomlx/core/graph"
 )
 
-// convertClip converts a ONNX node to a GoMLX node.
+// convertClip converts an ONNX Clip node to a GoMLX node.
 //
 // See ONNX documentation in:
 // https://onnx.ai/onnx/operators/onnx__Clip.html
 //
 // Before opset 11, min and max are optional float attributes.
-// Optional inputs in ONNX are represented as empty strings, which result in nil Nodes.
+// From opset 11 onward, min and max are optional tensor inputs (represented as
+// empty strings in ONNX, which result in nil Nodes).
 func (m *Model) convertClip(node *protos.NodeProto, inputs []*Node) *Node {
 	if m.GetOpsetVersion(11) < 11 {
 		x := inputs[0]
