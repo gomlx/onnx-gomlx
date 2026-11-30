@@ -123,7 +123,9 @@ When adding a new ONNX operator:
    - For partially dynamic shape tensors (e.g. `Shape(x)` or `Concat(Shape(x)[0], 64)`), use `reshapeTargetStaticDims` (`ops_reshape.go`) to keep statically known dimensions concrete in `Reshape`, `Expand`, and `ConstantOfShape`.
 4. **Extracting node attributes**:
    Use helper functions in `internal/onnxgomlx/` to read attributes from `node.Attribute` (e.g. `GetIntAttrOr`, `GetIntsAttrOr`, `GetFloatAttrOr`, `GetStringAttrOr`, `GetStringsAttrOr`).
-
+5. **File organization**
+   - Tiny ops go to `ops.go` and its tests, hierarchicaly under `ops_test.go` (named `Test<OpName>()`, but maybe have various sub-tests).
+   - Anything larger than a page, can go to a `ops_<op_name>.go` and its test to `ops_<op_name>_test.go`. Also, use hierachical tests.
 ---
 
 ### 3.2 Materializing Constant Subexpressions
@@ -261,6 +263,7 @@ the structure of the codebase and their specific conventions.
 
 - **Minimal External Dependencies**: This is a library, we want to avoid adding dependencies to our users.
 - **Error Handling**: Wrap errors with stack traces using `github.com/pkg/errors` (`errors.Errorf`, `errors.Wrapf`, `errors.WithMessagef`) and format with `"%+v"` when logging stack traces. Follow GoMLX conventions: when building graphs, we throw (panic) errors. Outside of graph building functions, or in generic/helper functions that perhaps can be used in both contexts, we return errors instead of panicking.
+- **Tests**: Use hierarchical tests. If creating a test for an op, name is `Test<OpName>` and create each test as a sub-test using `t.Run("<sub-test-name>", func (...) {...})`.
 - **Follow Existing Patterns**: Before writing new code, read neighboring files in the same package to match established conventions .
 - **Avoid Large Files (Split Per-Op Implementations > 200 Lines)**: Keep files focused so directory listings stay scannable. Place complex op families (> ~200 lines, e.g., `ops_dotgeneral.go`, `ops_reduce.go`, `ops_scatter.go`, `flash.go`) in dedicated files rather than growing a monolith.
 - **Copyright Notes**: Normal source files start with:
