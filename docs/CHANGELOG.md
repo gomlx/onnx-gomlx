@@ -1,4 +1,5 @@
 - 2026/11/30
+  - Honor explicit broadcast axes on opset 1–6 `Add`, `Sub`, `Mul`, and `Div`, and guard fusion matchers against non-suffix legacy broadcast axes (PR #145).
   - Honor opset-specific `Selu` defaults during conversion and Dense fusion (PR #143).
   - Honor legacy pre-opset-11 `Clip` `min`/`max` float attributes (PR #142).
 

@@ -13,6 +13,14 @@ import (
 // ErrShapeUnknown is returned when a tensor or node shape cannot be determined statically.
 var ErrShapeUnknown = errors.New("shape is unknown")
 
+// IsShapeUnknown reports whether a shape returned by ShapeForName, ShapeFromValueInfo,
+// or InferShapeForName has unknown rank/dimensions.
+// Note that a known scalar tensor has a non-nil empty Dimensions slice ([]int{}),
+// whereas an unknown shape has Dimensions == nil.
+func IsShapeUnknown(s shapes.Shape) bool {
+	return s.Dimensions == nil
+}
+
 // ShapeForName returns the shapes.Shape for a named output, input, or initializer in the ONNX graph.
 // Dynamic dimensions are represented as onnx.DynamicDim.
 // Returns a zero-value shapes.Shape (nil Dimensions, InvalidDType) if the name is not found or shape is unknown.
@@ -346,6 +354,13 @@ func (m *Model) inferShapeForNameDepth(name string, depth int) shapes.Shape {
 		cur := m.inferShapeForNameDepth(node.Input[0], depth+1)
 		if cur.Dimensions == nil {
 			return shapes.Shape{}
+		}
+		switch node.OpType {
+		case "Add", "Sub", "Mul", "Div":
+			if m.GetOpsetVersion(7) < 7 {
+				// Legacy arithmetic broadcasts only the right operand into the left shape.
+				return cur
+			}
 		}
 		for i := 1; i < len(node.Input); i++ {
 			next := m.inferShapeForNameDepth(node.Input[i], depth+1)

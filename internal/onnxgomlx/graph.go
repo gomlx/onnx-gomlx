@@ -444,13 +444,13 @@ func (m *Model) convertNode(scope *model.Scope, g *Graph, node *protos.NodeProto
 	switch node.OpType {
 	// Binary operators: see the note on differences on default broadcasting.
 	case "Add":
-		result = m.convertBinaryOp(Add, inputs[0], inputs[1])
+		result = m.convertArithmetic(node, Add, inputs[0], inputs[1])
 	case "Sub":
-		result = m.convertBinaryOp(Sub, inputs[0], inputs[1])
+		result = m.convertArithmetic(node, Sub, inputs[0], inputs[1])
 	case "Mul":
-		result = m.convertBinaryOp(Mul, inputs[0], inputs[1])
+		result = m.convertArithmetic(node, Mul, inputs[0], inputs[1])
 	case "Div":
-		result = m.convertBinaryOp(Div, inputs[0], inputs[1])
+		result = m.convertArithmetic(node, Div, inputs[0], inputs[1])
 	case "Mod":
 		result = m.convertMod(node, inputs)
 	case "Pow":
