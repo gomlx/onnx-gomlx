@@ -66,7 +66,7 @@ func (m *Model) detectFusionPatterns() {
 				continue
 			}
 			lhs, rhs := m.InferShapeForName(node.Input[0]), m.InferShapeForName(node.Input[1])
-			if lhs.Ok() && rhs.Ok() && GetIntAttrOr(node, "axis", 0) == lhs.Rank()-rhs.Rank() {
+			if !IsShapeUnknown(lhs) && !IsShapeUnknown(rhs) && GetIntAttrOr(node, "axis", 0) == lhs.Rank()-rhs.Rank() {
 				continue
 			}
 			for _, name := range node.Output {

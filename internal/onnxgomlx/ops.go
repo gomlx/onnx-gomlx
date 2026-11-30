@@ -79,8 +79,9 @@ func (m *Model) onnxImplicitFloatPromotion(n *Node) *Node {
 	return ConvertDType(n, dtypes.Float32)
 }
 
-// Before opset 7 an explicit axis aligns the start of rhs inside lhs.
-// convertArithmetic aligns the right operand at the explicit axis in pre-opset-7 arithmetic.
+// convertArithmetic handles special cases of the arithmetic functions (Add, Sub, Mul, Div):
+//
+// - Before opset 7 an explicit axis aligns the start of rhs inside lhs.
 func (m *Model) convertArithmetic(node *protos.NodeProto, fn gomlxBinaryOp, lhs, rhs *Node) *Node {
 	if GetIntAttrOr(node, "broadcast", 0) == 1 && m.GetOpsetVersion(7) < 7 && GetNodeAttr(node, "axis", false) != nil {
 		axis := GetIntAttrOr(node, "axis", 0)

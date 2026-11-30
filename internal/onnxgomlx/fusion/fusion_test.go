@@ -1,6 +1,7 @@
 package fusion
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -1849,35 +1850,50 @@ func TestIsLastRank(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestDenseLegacyBiasBroadcast(t *testing.T) {
-	graph := &protos.GraphProto{
-		Input: []*protos.ValueInfoProto{
-			makeValueInfo("x", []int64{128, 64}),
-		},
-		Output: []*protos.ValueInfoProto{
-			makeValueInfo("gelu_out", []int64{128, 128}),
-		},
-		Initializer: []*protos.TensorProto{
-			makeFloatTensorProto("W", []int64{64, 128}, make([]float32, 64*128)),
-			makeFloatTensorProto("B", []int64{128}, make([]float32, 128)),
-		},
-		ValueInfo: []*protos.ValueInfoProto{
-			makeValueInfo("mm_out", []int64{128, 128}),
-			makeValueInfo("bias_out", []int64{128, 128}),
-		},
-		Node: []*protos.NodeProto{
-			{OpType: "MatMul", Input: []string{"x", "W"}, Output: []string{"mm_out"}},
-			{OpType: "Add", Input: []string{"mm_out", "B"}, Output: []string{"bias_out"}},
-			{OpType: "Relu", Input: []string{"bias_out"}, Output: []string{"gelu_out"}},
-		},
-	}
-
+func testDenseLegacyBiasBroadcast(t *testing.T) {
 	for _, axis := range []int64{0, 1} {
-		graph.Node[1].Attribute = []*protos.AttributeProto{{Name: "broadcast", Type: protos.AttributeProto_INT, I: 1}, {Name: "axis", Type: protos.AttributeProto_INT, I: axis}}
-		buf, err := proto.Marshal(&protos.ModelProto{Graph: graph, OpsetImport: []*protos.OperatorSetIdProto{{Version: 6}}})
-		require.NoError(t, err)
-		m, err := onnxgomlx.Parse(buf)
-		require.NoError(t, err)
-		require.Equal(t, axis == 1, m.DetectedFusions["gelu_out"] != nil)
+		t.Run(fmt.Sprintf("axis=%d", axis), func(t *testing.T) {
+			graph := &protos.GraphProto{
+				Input: []*protos.ValueInfoProto{
+					makeValueInfo("x", []int64{128, 64}),
+				},
+				Output: []*protos.ValueInfoProto{
+					makeValueInfo("act_out", []int64{128, 128}),
+				},
+				Initializer: []*protos.TensorProto{
+					makeFloatTensorProto("W", []int64{64, 128}, make([]float32, 64*128)),
+					makeFloatTensorProto("B", []int64{128}, make([]float32, 128)),
+				},
+				ValueInfo: []*protos.ValueInfoProto{
+					makeValueInfo("mm_out", []int64{128, 128}),
+					makeValueInfo("bias_out", []int64{128, 128}),
+				},
+				Node: []*protos.NodeProto{
+					{OpType: "MatMul", Input: []string{"x", "W"}, Output: []string{"mm_out"}},
+					{
+						OpType: "Add",
+						Input:  []string{"mm_out", "B"},
+						Output: []string{"bias_out"},
+						Attribute: []*protos.AttributeProto{
+							{Name: "broadcast", Type: protos.AttributeProto_INT, I: 1},
+							{Name: "axis", Type: protos.AttributeProto_INT, I: axis},
+						},
+					},
+					{OpType: "Relu", Input: []string{"bias_out"}, Output: []string{"act_out"}},
+				},
+			}
+			buf, err := proto.Marshal(&protos.ModelProto{
+				Graph:       graph,
+				OpsetImport: []*protos.OperatorSetIdProto{{Version: 6}},
+			})
+			require.NoError(t, err)
+			m, err := onnxgomlx.Parse(buf)
+			require.NoError(t, err)
+			require.Equal(t, axis == 1, m.DetectedFusions["act_out"] != nil)
+		})
 	}
+}
+
+func TestDense(t *testing.T) {
+	t.Run("LegacyBiasBroadcast", testDenseLegacyBiasBroadcast)
 }
