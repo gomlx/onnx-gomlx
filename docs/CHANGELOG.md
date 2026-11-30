@@ -1,4 +1,5 @@
 - 2026/11/30
+  - Supply zero biases in `LSTM` when optional input `B` is omitted, and updated `gomlx` and `go-huggingface` dependencies (PR #146).
   - Honor legacy pre-opset-11 `Clip` `min`/`max` float attributes (PR #142).
 
 ## v0.5.38 - 2026-11-29
