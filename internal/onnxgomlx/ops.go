@@ -1563,7 +1563,11 @@ func convertLSTM(_ *Model, convertedOutputs map[string]*Node, node *protos.NodeP
 	inputsW = Reshape(inputsW, numDirections, 4, -1, featuresDim)
 	hiddenDim := inputsW.Shape().Dim(2)
 	recurrentW = Reshape(recurrentW, numDirections, 4, hiddenDim, hiddenDim)
-	biasesW = Reshape(biasesW, numDirections, 8, hiddenDim)
+	if biasesW == nil {
+		biasesW = BroadcastToDims(ScalarZero(operand.Graph(), operand.DType()), numDirections, 8, hiddenDim)
+	} else {
+		biasesW = Reshape(biasesW, numDirections, 8, hiddenDim)
+	}
 
 	// Attributes:
 	activationAlpha := GetFloatAttrOr(node, "activation_alpha", 0.01)
