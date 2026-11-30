@@ -196,30 +196,6 @@ func alignDynamicMatMulOperands(lhs, rhs *Node) (*Node, *Node) {
 	return lhs, rhs
 }
 
-// convertClip converts a ONNX node to a GoMLX node.
-//
-// See ONNX documentation in:
-// https://onnx.ai/onnx/operators/onnx__Clip.html
-//
-// Notice max/min values are optional, hence the special conversion code.
-// Optional inputs in ONNX are represented as empty strings, which result in nil Nodes.
-func (m *Model) convertClip(_ *protos.NodeProto, inputs []*Node) *Node {
-	// Check for nil inputs (optional parameters in ONNX can be empty string)
-	hasMin := len(inputs) > 1 && inputs[1] != nil
-	hasMax := len(inputs) > 2 && inputs[2] != nil
-
-	if !hasMin && !hasMax {
-		return inputs[0]
-	}
-	if hasMin && !hasMax {
-		return m.convertBinaryOp(Max, inputs[0], inputs[1])
-	}
-	if !hasMin && hasMax {
-		return m.convertBinaryOp(Min, inputs[0], inputs[2])
-	}
-	return m.convertBinaryOp(Min, inputs[2], m.convertBinaryOp(Max, inputs[0], inputs[1]))
-}
-
 // convertLeakyRelu converts an ONNX LeakyRelu node to a GoMLX node.
 //
 // See ONNX documentation in:
@@ -239,25 +215,6 @@ func (m *Model) convertHardSigmoid(node *protos.NodeProto, inputs []*Node) *Node
 	beta := float64(GetFloatAttrOr(node, "beta", 0.5))
 	x := m.onnxImplicitFloatPromotion(inputs[0])
 	return activation.HardSigmoidWith(x, alpha, beta)
-}
-
-// convertSelu converts an ONNX Selu node to a GoMLX node.
-//
-// See ONNX documentation in:
-// https://onnx.ai/onnx/operators/onnx__Selu.html
-func (m *Model) convertSelu(node *protos.NodeProto, inputs []*Node) *Node {
-	alpha := float64(GetFloatAttrOr(node, "alpha", float32(activation.SeluAlpha)))
-	gamma := float64(GetFloatAttrOr(node, "gamma", float32(activation.SeluScale)))
-	x := m.onnxImplicitFloatPromotion(inputs[0])
-	// ONNX attributes are float32; nearby values are still distinct parameters.
-	if alpha == float64(float32(activation.SeluAlpha)) && gamma == float64(float32(activation.SeluScale)) {
-		return activation.Selu(x)
-	}
-	xWhere := Where(GreaterThan(x, ScalarZero(x.Graph(), x.DType())),
-		x,
-		MulScalar(MinusOne(Exp(x)), alpha),
-	)
-	return MulScalar(xWhere, gamma)
 }
 
 // convertWhere converts a ONNX node to a GoMLX node.
