@@ -1,3 +1,5 @@
+// Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
+
 package onnxgomlx
 
 import (
@@ -10,6 +12,9 @@ import (
 //
 // See ONNX documentation in:
 // https://onnx.ai/onnx/operators/onnx__Selu.html
+//
+// Before opset 6, Selu defaults to alpha=1.6732 and gamma=1.0507.
+// From opset 6 onward, Selu defaults to alpha=1.67326324 and gamma=1.05070098.
 func (m *Model) convertSelu(node *protos.NodeProto, inputs []*Node) *Node {
 	defaultAlpha, defaultGamma := m.SeluDefaultAttrs()
 	alpha := float64(GetFloatAttrOr(node, "alpha", defaultAlpha))

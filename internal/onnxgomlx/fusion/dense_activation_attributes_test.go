@@ -1,11 +1,11 @@
 package fusion
 
 import (
-	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
 	"testing"
 
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/gomlx/ml/layers/activation"
+	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,6 +32,43 @@ func TestDenseActivationPreservesCustomAttributes(t *testing.T) {
 }
 
 func TestDenseLegacySelu(t *testing.T) {
-	m := &onnxgomlx.Model{Proto: protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: 5}}}}
-	require.Equal(t, activation.TypeNone, denseActivationType(m, &protos.NodeProto{OpType: "Selu"}))
+	for _, tc := range []struct {
+		name    string
+		version int64
+		attrs   []*protos.AttributeProto
+		want    activation.Type
+	}{
+		{
+			name:    "opset5_defaults",
+			version: 5,
+			want:    activation.TypeNone,
+		},
+		{
+			name:    "opset5_partial_modern_alpha",
+			version: 5,
+			attrs: []*protos.AttributeProto{
+				{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: float32(activation.SeluAlpha)},
+			},
+			want: activation.TypeNone,
+		},
+		{
+			name:    "opset5_explicit_modern_attrs",
+			version: 5,
+			attrs: []*protos.AttributeProto{
+				{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: float32(activation.SeluAlpha)},
+				{Name: "gamma", Type: protos.AttributeProto_FLOAT, F: float32(activation.SeluScale)},
+			},
+			want: activation.TypeSelu,
+		},
+		{
+			name:    "opset6_defaults",
+			version: 6,
+			want:    activation.TypeSelu,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &onnxgomlx.Model{Proto: protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: tc.version}}}}
+			require.Equal(t, tc.want, denseActivationType(m, &protos.NodeProto{OpType: "Selu", Attribute: tc.attrs}))
+		})
+	}
 }

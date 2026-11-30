@@ -1,7 +1,9 @@
+- 2026/11/30
+  - Honor opset-specific `Selu` defaults during conversion and Dense fusion (PR #143).
+
 ## v0.5.38 - 2026-11-29
 
 - 2026/11/29
-  - Honor opset-specific Selu defaults during conversion and Dense fusion.
   - Improved `Constant` attribute handling and fusion matcher correctness across SDPA, LayerNorm, and GELU (PRs #136, #137, #138, #139, #140, #141):
     - **SDPA Softmax axis & shape inference (#136, #141)**: Respected pre-opset-13 `Softmax` default axis (`1` vs `-1`) in SDPA / QuantizedSDPA fusion, added `isLastRank` (returning `onnxgomlx.ErrShapeUnknown` when shape is unknown for non-negative axes) to accept both `-1` and positive `rank-1` axes, and added `MatMul`, `MatMulInteger`, and `DynamicQuantizeLinear` shape inference (plus dynamic-vs-static narrowing in `broadcastDimensions`) in `internal/onnxgomlx/shapes.go`.
     - **Numeric `Constant` attributes (#137, #141)**: Added `convertConstant` support for `value_float`, `value_floats`, `value_int`, and `value_ints` (including empty 1D shape-`[0]` lists), and extended `ConstantNodeToScalar` and `tryGetConstantScalarOkDepth` to handle `value_int` and single-element `value_floats`/`value_ints`.
