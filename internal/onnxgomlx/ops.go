@@ -200,25 +200,6 @@ func (m *Model) convertHardSigmoid(node *protos.NodeProto, inputs []*Node) *Node
 	return activation.HardSigmoidWith(x, alpha, beta)
 }
 
-// convertSelu converts an ONNX Selu node to a GoMLX node.
-//
-// See ONNX documentation in:
-// https://onnx.ai/onnx/operators/onnx__Selu.html
-func (m *Model) convertSelu(node *protos.NodeProto, inputs []*Node) *Node {
-	alpha := float64(GetFloatAttrOr(node, "alpha", float32(activation.SeluAlpha)))
-	gamma := float64(GetFloatAttrOr(node, "gamma", float32(activation.SeluScale)))
-	x := m.onnxImplicitFloatPromotion(inputs[0])
-	// ONNX attributes are float32; nearby values are still distinct parameters.
-	if alpha == float64(float32(activation.SeluAlpha)) && gamma == float64(float32(activation.SeluScale)) {
-		return activation.Selu(x)
-	}
-	xWhere := Where(GreaterThan(x, ScalarZero(x.Graph(), x.DType())),
-		x,
-		MulScalar(MinusOne(Exp(x)), alpha),
-	)
-	return MulScalar(xWhere, gamma)
-}
-
 // convertWhere converts a ONNX node to a GoMLX node.
 //
 // See ONNX documentation in:

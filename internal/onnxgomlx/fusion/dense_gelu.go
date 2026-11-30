@@ -126,7 +126,7 @@ func tryMatchDenseActivation(m *onnxgomlx.Model, consumers map[string][]*protos.
 
 		// Now look for supported Activation after Add (single node or decomposed GELU).
 		actNode := onnxgraph.SoleConsumer(consumers, afterBiasOut)
-		actType := denseActivationType(actNode)
+		actType := denseActivationType(m, actNode)
 		var outputName string
 		if actType != activation.TypeNone && len(actNode.Output) > 0 {
 			internalNodes[actNode] = true
@@ -169,7 +169,7 @@ func tryMatchDenseActivation(m *onnxgomlx.Model, consumers map[string][]*protos.
 	}
 
 	// MatMul → Activation (no bias).
-	actType := denseActivationType(next)
+	actType := denseActivationType(m, next)
 	var outputName string
 	if actType != activation.TypeNone && len(next.Output) > 0 {
 		internalNodes[next] = true
@@ -317,7 +317,7 @@ func tryMatchDecomposedGelu(m *onnxgomlx.Model, consumers map[string][]*protos.N
 
 // denseActivationType returns the activation type for an ONNX node that can be fused into Dense,
 // or TypeNone if the node is nil or not a recognized activation.
-func denseActivationType(node *protos.NodeProto) activation.Type {
+func denseActivationType(m *onnxgomlx.Model, node *protos.NodeProto) activation.Type {
 	if node == nil {
 		return activation.TypeNone
 	}
@@ -353,8 +353,9 @@ func denseActivationType(node *protos.NodeProto) activation.Type {
 		}
 		return activation.TypeNone
 	case "Selu":
-		alpha := onnxgomlx.GetFloatAttrOr(node, "alpha", float32(activation.SeluAlpha))
-		gamma := onnxgomlx.GetFloatAttrOr(node, "gamma", float32(activation.SeluScale))
+		defaultAlpha, defaultGamma := m.SeluDefaultAttrs()
+		alpha := onnxgomlx.GetFloatAttrOr(node, "alpha", defaultAlpha)
+		gamma := onnxgomlx.GetFloatAttrOr(node, "gamma", defaultGamma)
 		if alpha == float32(activation.SeluAlpha) && gamma == float32(activation.SeluScale) {
 			return activation.TypeSelu
 		}

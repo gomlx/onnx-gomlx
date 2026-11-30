@@ -1,4 +1,5 @@
 - 2026/11/30
+  - Honor opset-specific `Selu` defaults during conversion and Dense fusion (PR #143).
   - Honor legacy pre-opset-11 `Clip` `min`/`max` float attributes (PR #142).
 
 ## v0.5.38 - 2026-11-29
