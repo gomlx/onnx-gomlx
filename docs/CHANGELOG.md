@@ -1,3 +1,6 @@
+- 2026/11/30
+  - Honor legacy pre-opset-11 `Clip` `min`/`max` float attributes (PR #142).
+
 ## v0.5.38 - 2026-11-29
 
 - 2026/11/29
