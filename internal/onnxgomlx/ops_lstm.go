@@ -42,6 +42,9 @@ func convertLSTM(_ *Model, convertedOutputs map[string]*Node, node *protos.NodeP
 	} else {
 		biasesW = Reshape(biasesW, numDirections, 8, hiddenDim)
 	}
+	if peepholeW != nil {
+		peepholeW = Reshape(peepholeW, numDirections, 3, hiddenDim)
+	}
 
 	// Attributes:
 	activationAlpha := GetFloatAttrOr(node, "activation_alpha", 0.01)
