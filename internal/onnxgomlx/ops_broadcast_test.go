@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestArithmeticBroadcastAxis(t *testing.T) {
+func testArithmeticBroadcastAxis(t *testing.T) {
 	backend, err := gobackend.New("")
 	require.NoError(t, err)
 	defer backend.Finalize()
@@ -55,7 +55,7 @@ func TestArithmeticBroadcastAxis(t *testing.T) {
 	}
 }
 
-func TestLegacyArithmeticInferredShape(t *testing.T) {
+func testLegacyArithmeticInferredShape(t *testing.T) {
 	node := &protos.NodeProto{OpType: "Add", Input: []string{"x", "w"}, Output: []string{"y"}, Attribute: []*protos.AttributeProto{
 		{Name: "broadcast", Type: protos.AttributeProto_INT, I: 1}, {Name: "axis", Type: protos.AttributeProto_INT, I: 0},
 	}}
@@ -63,4 +63,9 @@ func TestLegacyArithmeticInferredShape(t *testing.T) {
 		makeTestValueInfo("x", protos.TensorProto_FLOAT, []int64{2, 3}), makeTestValueInfo("w", protos.TensorProto_FLOAT, []int64{2}),
 	}}}, NodeOutputToNode: map[string]*protos.NodeProto{"y": node}}
 	require.Equal(t, []int{2, 3}, m.InferShapeForName("y").Dimensions)
+}
+
+func TestBroadcast(t *testing.T) {
+	t.Run("ArithmeticBroadcastAxis", testArithmeticBroadcastAxis)
+	t.Run("LegacyArithmeticInferredShape", testLegacyArithmeticInferredShape)
 }
