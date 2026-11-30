@@ -58,6 +58,22 @@ func (m *Model) detectFusionPatterns() {
 
 	// Greedily select non-overlapping fusions.
 	claimed := make(map[string]bool)
+	// Fusion implementations use trailing-axis broadcasting. Reserve legacy nodes
+	// whose explicit alignment cannot be proven equivalent.
+	if m.GetOpsetVersion(7) < 7 {
+		for _, node := range m.Proto.Graph.Node {
+			if GetIntAttrOr(node, "broadcast", 0) != 1 || GetNodeAttr(node, "axis", false) == nil || len(node.Input) != 2 {
+				continue
+			}
+			lhs, rhs := m.InferShapeForName(node.Input[0]), m.InferShapeForName(node.Input[1])
+			if !IsShapeUnknown(lhs) && !IsShapeUnknown(rhs) && GetIntAttrOr(node, "axis", 0) == lhs.Rank()-rhs.Rank() {
+				continue
+			}
+			for _, name := range node.Output {
+				claimed[name] = true
+			}
+		}
+	}
 	for _, cand := range allCandidates {
 		// Check if any output or internal node is already claimed.
 		overlap := false
