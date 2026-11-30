@@ -22,36 +22,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func makeTypedValueInfo(name string, dt protos.TensorProto_DataType, dims []int64, dimParams ...string) *protos.ValueInfoProto {
-	shapeDims := make([]*protos.TensorShapeProto_Dimension, len(dims))
-	for i, d := range dims {
-		if d < 0 {
-			param := "dyn"
-			if i < len(dimParams) && dimParams[i] != "" {
-				param = dimParams[i]
-			}
-			shapeDims[i] = &protos.TensorShapeProto_Dimension{
-				Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: param},
-			}
-		} else {
-			shapeDims[i] = &protos.TensorShapeProto_Dimension{
-				Value: &protos.TensorShapeProto_Dimension_DimValue{DimValue: d},
-			}
-		}
-	}
-	return &protos.ValueInfoProto{
-		Name: name,
-		Type: &protos.TypeProto{
-			Value: &protos.TypeProto_TensorType{
-				TensorType: &protos.TypeProto_Tensor{
-					ElemType: int32(dt),
-					Shape:    &protos.TensorShapeProto{Dim: shapeDims},
-				},
-			},
-		},
-	}
-}
-
 func makeSDPABaseNodes(maskOutputName string, scale float32) (inits []*protos.TensorProto, nodes []*protos.NodeProto) {
 	inits = []*protos.TensorProto{
 		makeScalarFloatTensorProto("sdpa_scale", scale),
@@ -92,7 +62,7 @@ func makeSampleQKV(batch, heads, seqLen, headDim int) (q, k, v *tensors.Tensor) 
 		tensors.FromFlatDataAndDimensions(vData, batch, heads, seqLen, headDim)
 }
 
-func TestSDPABoolMask_ClassicBERTMulSub(t *testing.T) {
+func testSDPABoolMaskClassicBERTMulSub(t *testing.T) {
 	// Classic HuggingFace BERT / RoBERTa pattern:
 	//   attention_mask [B, S] (Int64) -> Unsqueeze(1) -> Unsqueeze(2) -> Cast(f32)
 	//   -> Sub(1.0, ·) -> Mul(·, sentinel)
@@ -153,7 +123,7 @@ func TestSDPABoolMask_ClassicBERTMulSub(t *testing.T) {
 	}
 }
 
-func TestSDPABoolMask_PositiveSentinelSubOne(t *testing.T) {
+func testSDPABoolMaskPositiveSentinelSubOne(t *testing.T) {
 	// (mask - 1.0) * +10000.0 variant.
 	const batch, heads, seqLen, headDim = 2, 2, 4, 8
 	baseInits, baseNodes := makeSDPABaseNodes("mask_4d", float32(math.Sqrt(headDim)))
@@ -199,7 +169,7 @@ func TestSDPABoolMask_PositiveSentinelSubOne(t *testing.T) {
 	})
 }
 
-func TestSDPABoolMask_WhereDoubleBoolCast(t *testing.T) {
+func testSDPABoolMaskWhereDoubleBoolCast(t *testing.T) {
 	// Modern HuggingFace ONNX export (e.g. all-MiniLM-L6-v2, roberta-base-go_emotions):
 	//   Where(Cast(bool, Cast(bool, Sub(1.0, Cast(f32, m4d)))), -3.4028235e+38, Sub(1.0, Cast(f32, m4d)))
 	const batch, heads, seqLen, headDim = 2, 2, 4, 8
@@ -250,7 +220,7 @@ func TestSDPABoolMask_WhereDoubleBoolCast(t *testing.T) {
 	})
 }
 
-func TestSDPABoolMask_WhereDirectAndExpandedZero(t *testing.T) {
+func testSDPABoolMaskWhereDirectAndExpandedZero(t *testing.T) {
 	// Tests:
 	//   1) Where(bool_mask, 0.0, -Inf) -> direct Bool mask (grounding-dino pattern)
 	//   2) Where(bool_mask, Expand(0.0, shape), -3.4028235e+38) -> direct Bool mask (torch.export pattern)
@@ -329,7 +299,7 @@ func TestSDPABoolMask_WhereDirectAndExpandedZero(t *testing.T) {
 	}
 }
 
-func TestSDPABoolMask_CombinedAddMasks(t *testing.T) {
+func testSDPABoolMaskCombinedAddMasks(t *testing.T) {
 	// Add(causal_sentinel_mask [1,1,S,S], padding_sentinel_mask [B,1,1,S]) -> LogicalAnd(causal_bool, pad_bool).
 	const batch, heads, seqLen, headDim = 2, 2, 4, 8
 	baseInits, baseNodes := makeSDPABaseNodes("combined_mask", float32(math.Sqrt(headDim)))
@@ -385,7 +355,7 @@ func TestSDPABoolMask_CombinedAddMasks(t *testing.T) {
 	})
 }
 
-func TestSDPABoolMask_HalfPrecisionSentinelAndCastWrapper(t *testing.T) {
+func testSDPABoolMaskHalfPrecisionSentinelAndCastWrapper(t *testing.T) {
 	// Verify tensorProtoToScalarOk decodes Float16 (-65504) and BFloat16 (-1e9) raw/int32 constants,
 	// and Cast(to=FLOAT16) wrapping a float32 sentinel mask is unwrapped cleanly.
 	f16Min := float16.FromFloat32(-65504.0)
@@ -440,7 +410,7 @@ func TestSDPABoolMask_HalfPrecisionSentinelAndCastWrapper(t *testing.T) {
 	assert.Equal(t, "bool_mask", sdpa.params.BoolMask.SourceName)
 }
 
-func TestSDPABoolMask_NegativeCasesNotConverted(t *testing.T) {
+func testSDPABoolMaskNegativeCasesNotConverted(t *testing.T) {
 	const batch, heads, seqLen, headDim = 1, 1, 2, 1
 
 	t.Run("RawFiniteAdditiveMaskPreservesExactSemantics", func(t *testing.T) {
@@ -562,7 +532,7 @@ func TestSDPABoolMask_NegativeCasesNotConverted(t *testing.T) {
 	})
 }
 
-func TestSDPABoolMask_DynamicShapes(t *testing.T) {
+func testSDPABoolMaskDynamicShapes(t *testing.T) {
 	// Verify dynamic [batch, heads, seq, dim] SDPA with a classic BERT sentinel mask
 	// converted to Bool executes cleanly across different batch/seq shapes without recompilation.
 	const heads, headDim = 2, 8
@@ -654,7 +624,7 @@ func TestSDPABoolMask_DynamicShapes(t *testing.T) {
 	}
 }
 
-func TestSDPABoolMask_SharedAcrossLayers(t *testing.T) {
+func testSDPABoolMaskSharedAcrossLayers(t *testing.T) {
 	// Verify two SDPA layers sharing the same sentinel mask share a single converted Bool mask node.
 	const batch, heads, seqLen, headDim = 1, 2, 4, 8
 	scale := float32(math.Sqrt(headDim))
@@ -713,7 +683,7 @@ func TestSDPABoolMask_SharedAcrossLayers(t *testing.T) {
 	})
 }
 
-func TestSDPABoolMask_CachedBoolMaskDTypeIsBool(t *testing.T) {
+func testSDPABoolMaskCachedBoolMaskDTypeIsBool(t *testing.T) {
 	// Directly verify emit produces a Bool node and caches it in convertedOutputs.
 	backend, err := gobackend.New("")
 	require.NoError(t, err)
@@ -727,4 +697,17 @@ func TestSDPABoolMask_CachedBoolMaskDTypeIsBool(t *testing.T) {
 	assert.Equal(t, dtypes.Bool, n1.DType())
 	assert.Equal(t, []int{2, 1, 1, 4}, n1.Shape().Dimensions)
 	assert.Same(t, n1, n2, "expected repeated emit to reuse cached Bool node")
+}
+
+func TestSDPABoolMask(t *testing.T) {
+	t.Run("ClassicBERTMulSub", testSDPABoolMaskClassicBERTMulSub)
+	t.Run("PositiveSentinelSubOne", testSDPABoolMaskPositiveSentinelSubOne)
+	t.Run("WhereDoubleBoolCast", testSDPABoolMaskWhereDoubleBoolCast)
+	t.Run("WhereDirectAndExpandedZero", testSDPABoolMaskWhereDirectAndExpandedZero)
+	t.Run("CombinedAddMasks", testSDPABoolMaskCombinedAddMasks)
+	t.Run("HalfPrecisionSentinelAndCastWrapper", testSDPABoolMaskHalfPrecisionSentinelAndCastWrapper)
+	t.Run("NegativeCasesNotConverted", testSDPABoolMaskNegativeCasesNotConverted)
+	t.Run("DynamicShapes", testSDPABoolMaskDynamicShapes)
+	t.Run("SharedAcrossLayers", testSDPABoolMaskSharedAcrossLayers)
+	t.Run("CachedBoolMaskDTypeIsBool", testSDPABoolMaskCachedBoolMaskDTypeIsBool)
 }
