@@ -92,13 +92,19 @@ Backends that do not support dynamic shapes (like static XLA PJRT) will pad inpu
 
 ## 2. Architecture & Codebase Layout
 
-- **`onnx/`**: Public API package (`Model` interface) and **`onnx/parser/`** (`Parse`, `ParseFile`, `ParseFromReader`).
-- **`internal/onnxgomlx/`**: Core conversion engine.
-  - **`model.go` & `graph.go`**: Model state, graph translation lifecycle, and operator dispatch (`convertNode`).
-  - **`ops.go` & `ops_*.go`**: Operator converters (`ops_reshape.go`, `ops_slice.go`, `ops_pad.go`, `ops_pool.go`, `ops_scatter.go`, `ops_conv_integer.go`, `ops_conv_transpose.go`, `ops_grid_sample.go`, `ops_matmul_nbits.go`, `ops_norm_onehot.go`, `ops_random.go`, `ops_tree_ensemble.go`, `ops_einsum.go`, `ops_runtime_broadcast.go`, `ops_gather_block_quantized.go`, etc.).
-  - **`dynamicshape.go` & `shapes.go`**: Symbolic/unnamed dynamic axis tracking (`shapes.UniqueAxisName("#onnx")`) and intermediate ONNX shape inference.
-  - **`materialize.go`**: Constant subexpression evaluation engine. Evaluates ONNX nodes that compute tensor parameters (shapes, slices, broadcasting dimensions) at graph building time, while letting dynamic dependencies fall back to runtime graph ops.
+- **`onnx/`**: Public API package (`Model` interface) and **`onnx/parser/`** (`Parse`, `ParseFile`, `ParseFromReader`). `onnx/parser` blank-imports `internal/onnxgomlx/all` so all operator domains, optimization passes, and fusion detectors are registered automatically.
+- **`internal/onnxgomlx/`**: Core conversion engine and shared operator support.
+  - **`onnxgomlx.go` & `graph.go`**: Model state, graph translation lifecycle, and registry-driven operator dispatch (`ConvertNode`, `ConvertSubGraph`).
+  - **`opregistry.go`**: Operator registry (`OpSpec`, `OpContext`, `OpConverter`, `ShapeInferrer`, `RegisterOp`, `RegisterConverter`, `RegisterShapeInferrer`, `LookupOp`) keyed by normalized `(domain, opType)` with omitted-domain fallback.
+  - **`attrs.go`, `broadcast.go`, `dtypes.go`, `variables.go`, `tensor.go`**: Shared node attribute readers, runtime multidirectional broadcasting (`RuntimeBroadcast`, `BroadcastWithSpecs`, `RuntimeExpand`, `RuntimeConstantOfShape`), dtype promotion (`DTypeForONNX`, `DTypesPromote`, `CheckOrPromoteDTypes`, `ImplicitFloatPromotion`), and initializer/tensor helpers.
+  - **`dynamicshape.go` & `shapes.go`**: Symbolic/unnamed dynamic axis tracking (`shapes.UniqueAxisName("#onnx")`) and static ONNX shape inference dispatching to each operator's registered `ShapeInferrer`.
+  - **`materialize.go`**: Constant subexpression evaluation engine (`MaterializeConstantExpression`, `TensorToInts`, `TensorToFloat64s`). Evaluates ONNX nodes that compute tensor parameters (shapes, slices, broadcasting dimensions) at graph building time, while letting dynamic dependencies fall back to runtime graph ops.
+  - **`ops/`**: Standard ONNX (`ai.onnx` / `""`) operator converters, shape inferrers, and hierarchical unit tests, registered via `init()` into `internal/onnxgomlx` (`binary.go`, `unary.go`, `activation.go`, `matmul.go`, `conv.go`, `conv_integer.go`, `conv_transpose.go`, `pool.go`, `reshape.go`, `slice.go`, `pad.go`, `scatter.go`, `gather.go`, `grid_sample.go`, `norm_onehot.go`, `einsum.go`, `random.go`, `quantize.go`, `dequantize.go`, etc.).
+  - **`microsoft/`**: ONNX Runtime `com.microsoft` contrib operators (`FastGelu`, `MatMulNBits`, `GatherBlockQuantized`, `SimplifiedLayerNormalization`, `SkipSimplifiedLayerNormalization`, `RotaryEmbedding`, `MultiHeadAttention`, `GroupQueryAttention`) and tests.
+  - **`onnxml/`**: ONNX-ML `ai.onnx.ml` operators (`TreeEnsembleClassifier`) and tests.
   - **`fusion/`**: Fused operation matchers (`sdpa.go`, `sdpa_mask.go`, `qkvdense.go`, `dense_gelu.go`, `quantized_dense.go`, `quantized_qkv.go`). Detects multi-op subgraphs and emits GoMLX `nn.` / `attention.` fused operations. `sdpa_mask.go` also converts structured ONNX sentinel-based additive mask builders (`Where`/`Mul(Sub(1, x), sentinel)`/`Add` of sentinel masks with sentinels `<= -1e4` or `-Inf`) into shared `Bool` masks for `attention.Core` while leaving arbitrary float masks/biases untouched.
+  - **`passes/`**: Pre-conversion ONNX graph optimization passes (e.g., `implicitexpand.go`).
+  - **`all/`**: Convenience blank-import package registering `ops`, `microsoft`, `onnxml`, `fusion`, and `passes` in one import (`_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all"`), used by `onnx/parser` and external/core tests (`package onnxgomlx_test`).
 - **`internal/onnxgraph/`**: Topological ordering, dependency tracking, and graph representation of ONNX protobuf nodes.
 - **`internal/benchmarks/`**: Throughput benchmarks vs. ONNX Runtime and integration tests across backends.
 - **`modeltests/`**: Unified opt-in (`-modeltests`) full-model parity test suite validating `onnx-gomlx` conversion (static and dynamic shapes) against golden outputs generated directly by ONNX Runtime (`modeltests/internal/generators/ort/`, isolated `go.mod`). See `docs/ModelTests.md`.
@@ -110,22 +116,34 @@ Backends that do not support dynamic shapes (like static XLA PJRT) will pad inpu
 ### 3.1 Implementing New Operator Converters
 
 When adding a new ONNX operator:
-1. Implement the converter in a focused `internal/onnxgomlx/ops_<category>.go` file (keeping per-op files under ~200 lines) or in `ops.go` for small helpers:
+1. Choose the domain sub-package:
+   - Standard ONNX (`ai.onnx` / `""`): `internal/onnxgomlx/ops/<op_or_category>.go`
+   - ONNX Runtime contrib (`com.microsoft`): `internal/onnxgomlx/microsoft/<op>.go`
+   - ONNX-ML (`ai.onnx.ml`): `internal/onnxgomlx/onnxml/<op>.go`
+2. Implement the converter using `*onnxgomlx.OpContext` (keeping per-op files focused and under ~200 lines):
    ```go
-   func convertMyOp(node *protos.NodeProto, inputs []*graph.Node) *graph.Node
+   func init() {
+       onnxgomlx.RegisterOp(onnxgomlx.DomainONNX, "MyOp", onnxgomlx.OpSpec{
+           Convert:    convertMyOp,
+           InferShape: inferMyOpShape, // optional; enables downstream Shape materialization
+       })
+   }
+
+   func convertMyOp(ctx *onnxgomlx.OpContext) *graph.Node {
+       // ...
+   }
    ```
-   Prefer delegating to GoMLX `nn.` / `attention.` / `activation.` layers (e.g., `nn.QuantizedDense`, `nn.LayerNorm`, `graph.Softmax`, `graph.TopK`) so hardware-accelerated fused kernels are used automatically when supported.
-2. Wire the case into `convertNode` in `internal/onnxgomlx/graph.go` (and `inferShapeForNameDepth` in `shapes.go` when downstream `Shape` materialization benefits from knowing output rank/dims).
+   Prefer delegating to GoMLX `nn.` / `attention.` / `activation.` layers (e.g., `nn.QuantizedDense`, `nn.LayerNorm`, `graph.Softmax`, `graph.TopK`) so hardware-accelerated fused kernels are used automatically when supported. Set `RequiresContext: true` in `OpSpec` if the op cannot run during constant materialization without a `model.Scope` (e.g., `LSTM`).
 3. **Pay close attention to broadcasting & dynamic axes**:
    - ONNX follows NumPy-style right-aligned multidirectional broadcasting, including runtime size-1 expansion across distinct dynamic axes and `1 -> 0` zero-size broadcasting.
    - GoMLX binary ops (`Add`, `Mul`, `Where`, etc.) enforce strict compile-time implicit broadcasting (only static `1` or scalars broadcast implicitly; dynamic axes must share the same axis name, and a dynamic axis cannot implicitly broadcast with a non-1 static dimension).
-   - Always route elementwise binary/ternary inputs through `runtimeBroadcast` (and explicit expansions through `broadcastWithSpecs` / `runtimeExpand` / `runtimeConstantOfShape` in `ops_runtime_broadcast.go`), which delegate directly to `graph.DynamicBroadcastInDim` without renaming input axes via `DynamicReshape`, preserve shared dynamic axis names, and narrow any axis paired with a non-1 static dimension (`0` or `> 1`) to `StaticDim` while still validating runtime `1`-or-match compatibility.
-   - For partially dynamic shape tensors (e.g. `Shape(x)` or `Concat(Shape(x)[0], 64)`), use `reshapeTargetStaticDims` (`ops_reshape.go`) to keep statically known dimensions concrete in `Reshape`, `Expand`, and `ConstantOfShape`.
+   - Always route elementwise binary/ternary inputs through `onnxgomlx.RuntimeBroadcast` (and explicit expansions through `onnxgomlx.BroadcastWithSpecs` / `onnxgomlx.RuntimeExpand` / `onnxgomlx.RuntimeConstantOfShape` in `internal/onnxgomlx/broadcast.go`), which delegate directly to `graph.DynamicBroadcastInDim` without renaming input axes via `DynamicReshape`, preserve shared dynamic axis names, and narrow any axis paired with a non-1 static dimension (`0` or `> 1`) to `StaticDim` while still validating runtime `1`-or-match compatibility.
+   - For partially dynamic shape tensors (e.g. `Shape(x)` or `Concat(Shape(x)[0], 64)`), use `reshapeTargetStaticDims` (`internal/onnxgomlx/ops/reshape.go`) to keep statically known dimensions concrete in `Reshape`, `Expand`, and `ConstantOfShape`.
 4. **Extracting node attributes**:
-   Use helper functions in `internal/onnxgomlx/` to read attributes from `node.Attribute` (e.g. `GetIntAttrOr`, `GetIntsAttrOr`, `GetFloatAttrOr`, `GetStringAttrOr`, `GetStringsAttrOr`).
+   Use helper functions in `internal/onnxgomlx/attrs.go` to read attributes from `ctx.Node.Attribute` (e.g. `onnxgomlx.GetIntAttrOr`, `onnxgomlx.GetIntsAttrOr`, `onnxgomlx.GetFloatAttrOr`, `onnxgomlx.GetStringAttrOr`, `onnxgomlx.GetStringsAttrOr`).
 5. **File organization**
-   - Tiny ops go to `ops.go` and its tests, hierarchicaly under `ops_test.go` (named `Test<OpName>()`, but maybe have various sub-tests).
-   - Anything larger than a page, can go to a `ops_<op_name>.go` and its test to `ops_<op_name>_test.go`. Also, use hierachical tests.
+   - Group tiny related ops into category files (e.g. `ops/binary.go`, `ops/unary.go`, `ops/activation.go`) and larger ops (> ~1 page) into dedicated `<op_name>.go` + `<op_name>_test.go` files in their domain package. Use hierarchical tests named `Test<OpName>` with `t.Run(...)` sub-tests.
+   - Tests in `internal/onnxgomlx` that execute converted graphs or shape inference should use `package onnxgomlx_test` and blank-import `_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all"` to avoid import cycles.
 ---
 
 ### 3.2 Materializing Constant Subexpressions
@@ -136,12 +154,12 @@ In ONNX, operators frequently receive metadata (such as target shapes for `Resha
 
 Because GoMLX graph building requires static shapes, rank, or dimension parameters for many graph operations (or needs constants to determine if a dimension is 1), `onnx-gomlx` includes a constant materialization engine in `internal/onnxgomlx/materialize.go`.
 
-#### How to Use `materializeConstantExpression`
+#### How to Use `MaterializeConstantExpression`
 ```go
 // Attempt to evaluate a tensor input as a static GoMLX Tensor:
-tensor, err := m.materializeConstantExpression(node.Input[1], convertedOutputs)
+tensor, err := ctx.Model.MaterializeConstantExpression(ctx.Node.Input[1], ctx.ConvertedOutputs)
 if err == nil {
-    dims := tensorToInts(tensor)
+    dims := onnxgomlx.TensorToInts(tensor)
     // Use static dims...
 }
 ```

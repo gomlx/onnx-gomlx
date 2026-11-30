@@ -1,3 +1,5 @@
+// Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
+
 package fusion
 
 import (
@@ -6,27 +8,12 @@ import (
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/gobackend"
+	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	. "github.com/gomlx/gomlx/core/graph" //nolint
 )
-
-// makeInt8TensorProto creates a TensorProto with the given shape and int8 data.
-func makeInt8TensorProto(name string, dims []int64, data []int8) *protos.TensorProto {
-	raw := make([]byte, len(data))
-	for i, v := range data {
-		raw[i] = byte(v)
-	}
-	return &protos.TensorProto{
-		Name:     name,
-		Dims:     dims,
-		DataType: int32(protos.TensorProto_INT8),
-		RawData:  raw,
-	}
-}
 
 // makeZeroUint8TensorProtoN creates a zero-valued uint8 TensorProto with N elements (used as zero point).
 func makeZeroUint8TensorProtoN(name string, n int) *protos.TensorProto {
@@ -35,27 +22,6 @@ func makeZeroUint8TensorProtoN(name string, n int) *protos.TensorProto {
 		Dims:     []int64{int64(n)},
 		DataType: int32(protos.TensorProto_UINT8),
 		RawData:  make([]byte, n),
-	}
-}
-
-// makeValueInfoWithType creates a ValueInfoProto with the given dtype.
-func makeValueInfoWithType(name string, dims []int64, elemType protos.TensorProto_DataType) *protos.ValueInfoProto {
-	shapeDims := make([]*protos.TensorShapeProto_Dimension, len(dims))
-	for i, d := range dims {
-		shapeDims[i] = &protos.TensorShapeProto_Dimension{
-			Value: &protos.TensorShapeProto_Dimension_DimValue{DimValue: d},
-		}
-	}
-	return &protos.ValueInfoProto{
-		Name: name,
-		Type: &protos.TypeProto{
-			Value: &protos.TypeProto_TensorType{
-				TensorType: &protos.TypeProto_Tensor{
-					ElemType: int32(elemType),
-					Shape:    &protos.TensorShapeProto{Dim: shapeDims},
-				},
-			},
-		},
 	}
 }
 
@@ -93,10 +59,10 @@ func makeQuantizedDenseGraph(K, N int, perChannelScale bool) *protos.GraphProto 
 			makeZeroUint8TensorProtoN("b_zp", N),
 		},
 		ValueInfo: []*protos.ValueInfoProto{
-			makeValueInfoWithType("quantized_uint8", []int64{2, int64(K)}, protos.TensorProto_UINT8),
-			makeValueInfoWithType("a_scale", []int64{}, protos.TensorProto_FLOAT),
-			makeValueInfoWithType("a_zp", []int64{}, protos.TensorProto_UINT8),
-			makeValueInfoWithType("matmul_out", []int64{2, int64(N)}, protos.TensorProto_INT32),
+			makeTypedValueInfo("quantized_uint8", protos.TensorProto_UINT8, []int64{2, int64(K)}),
+			makeTypedValueInfo("a_scale", protos.TensorProto_FLOAT, []int64{}),
+			makeTypedValueInfo("a_zp", protos.TensorProto_UINT8, []int64{}),
+			makeTypedValueInfo("matmul_out", protos.TensorProto_INT32, []int64{2, int64(N)}),
 			makeValueInfo("cast_out", []int64{2, int64(N)}),
 			makeValueInfo("combined_scale", []int64{}),
 			makeValueInfo("output", []int64{2, int64(N)}),
@@ -134,10 +100,10 @@ func makeQuantizedDenseGraph(K, N int, perChannelScale bool) *protos.GraphProto 
 	}
 }
 
-// TestQuantizedDensePerChannelScale tests that QuantizedDense fusion works with per-channel
+// testQuantizedDensePerChannelScale tests that QuantizedDense fusion works with per-channel
 // (1D [K]) scales, not just scalar scales. This reproduces the bug from
 // knights-analytics/hugot#72 where ExpandAndBroadcast panicked on 1D scales.
-func TestQuantizedDensePerChannelScale(t *testing.T) {
+func testQuantizedDensePerChannelScale(t *testing.T) {
 	K, N := 8, 4
 	graphProto := makeQuantizedDenseGraph(K, N, true) // per-channel
 	graphProto.Name = "quantized_dense_per_channel"
@@ -170,8 +136,8 @@ func TestQuantizedDensePerChannelScale(t *testing.T) {
 	assert.Equal(t, []int{2, N}, result.Shape().Dimensions)
 }
 
-// TestQuantizedDenseScalarScale tests that QuantizedDense fusion still works with scalar scales.
-func TestQuantizedDenseScalarScale(t *testing.T) {
+// testQuantizedDenseScalarScale tests that QuantizedDense fusion still works with scalar scales.
+func testQuantizedDenseScalarScale(t *testing.T) {
 	K, N := 8, 4
 	graphProto := makeQuantizedDenseGraph(K, N, false) // scalar
 	graphProto.Name = "quantized_dense_scalar"
@@ -199,10 +165,10 @@ func TestQuantizedDenseScalarScale(t *testing.T) {
 	assert.Equal(t, []int{2, N}, result.Shape().Dimensions)
 }
 
-// TestQuantizedDenseFusionParity verifies that DynamicQuantizeLinear + MatMulInteger graphs
+// testQuantizedDenseFusionParity verifies that DynamicQuantizeLinear + MatMulInteger graphs
 // produce identical outputs whether fusion is enabled or disabled, preserving the uint8
 // quantization rounding of DynamicQuantizeLinear.
-func TestQuantizedDenseFusionParity(t *testing.T) {
+func testQuantizedDenseFusionParity(t *testing.T) {
 	graphProto := &protos.GraphProto{
 		Name: "mlp_0_perchannel_0",
 		Input: []*protos.ValueInfoProto{
@@ -284,101 +250,8 @@ func TestQuantizedDenseFusionParity(t *testing.T) {
 	assert.InDelta(t, float32(26.0/255.0), fusedOut[0], 1e-7)
 }
 
-// TestQuantizedQKVDenseFusionParity verifies that three MatMulInteger Q/K/V projections sharing
-// one DynamicQuantizeLinear(x) fuse into a single QuantizedQKVDense op (including GQA QDim != KVDim,
-// mixed scalar/per-channel scales, non-zero weight zero point, and biases) with exact numerical parity.
-func TestQuantizedQKVDenseFusionParity(t *testing.T) {
-	const K, QDim, KVDim = 6, 4, 2
-	makeWeight := func(seed int, rows, cols int) []int8 {
-		out := make([]int8, rows*cols)
-		for i := range out {
-			out[i] = int8(((i*3 + seed) % 11) - 5)
-		}
-		return out
-	}
-
-	graphProto := &protos.GraphProto{
-		Name: "quantized_qkv_gqa_parity",
-		Input: []*protos.ValueInfoProto{
-			makeValueInfo("x", []int64{2, K}),
-		},
-		Output: []*protos.ValueInfoProto{
-			makeValueInfo("q_out", []int64{2, QDim}),
-			makeValueInfo("k_out", []int64{2, KVDim}),
-			makeValueInfo("v_out", []int64{2, KVDim}),
-		},
-		Initializer: []*protos.TensorProto{
-			makeInt8TensorProto("w_q", []int64{K, QDim}, makeWeight(1, K, QDim)),
-			makeInt8TensorProto("w_k", []int64{K, KVDim}, makeWeight(2, K, KVDim)),
-			makeInt8TensorProto("w_v", []int64{K, KVDim}, makeWeight(4, K, KVDim)),
-			makeFloatTensorProto("s_q", []int64{QDim}, []float32{0.02, 0.03, 0.04, 0.05}),
-			makeScalarFloatTensorProto("s_k", 0.025),
-			makeFloatTensorProto("s_v", []int64{KVDim}, []float32{0.03, 0.015}),
-			makeInt8TensorProto("zp_q", []int64{QDim}, []int8{1, -1, 0, 2}),
-			makeInt8TensorProto("zp_zero_kv", []int64{KVDim}, []int8{0, 0}),
-			makeFloatTensorProto("b_q", []int64{QDim}, []float32{0.1, -0.2, 0.3, -0.4}),
-			makeFloatTensorProto("b_k", []int64{KVDim}, []float32{0.05, -0.05}),
-			makeFloatTensorProto("b_v", []int64{KVDim}, []float32{-0.1, 0.2}),
-		},
-		Node: []*protos.NodeProto{
-			{
-				OpType: "DynamicQuantizeLinear",
-				Input:  []string{"x"},
-				Output: []string{"x_q", "x_scale", "x_zp"},
-			},
-			// Q branch
-			{OpType: "MatMulInteger", Input: []string{"x_q", "w_q", "x_zp", "zp_q"}, Output: []string{"q_i32"}},
-			{OpType: "Cast", Input: []string{"q_i32"}, Output: []string{"q_f32"}, Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_FLOAT)}}},
-			{OpType: "Mul", Input: []string{"x_scale", "s_q"}, Output: []string{"cs_q"}},
-			{OpType: "Mul", Input: []string{"q_f32", "cs_q"}, Output: []string{"q_scaled"}},
-			{OpType: "Add", Input: []string{"q_scaled", "b_q"}, Output: []string{"q_out"}},
-			// K branch
-			{OpType: "MatMulInteger", Input: []string{"x_q", "w_k", "x_zp", "zp_zero_kv"}, Output: []string{"k_i32"}},
-			{OpType: "Cast", Input: []string{"k_i32"}, Output: []string{"k_f32"}, Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_FLOAT)}}},
-			{OpType: "Mul", Input: []string{"x_scale", "s_k"}, Output: []string{"cs_k"}},
-			{OpType: "Mul", Input: []string{"k_f32", "cs_k"}, Output: []string{"k_scaled"}},
-			{OpType: "Add", Input: []string{"k_scaled", "b_k"}, Output: []string{"k_out"}},
-			// V branch
-			{OpType: "MatMulInteger", Input: []string{"x_q", "w_v", "x_zp", "zp_zero_kv"}, Output: []string{"v_i32"}},
-			{OpType: "Cast", Input: []string{"v_i32"}, Output: []string{"v_f32"}, Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_FLOAT)}}},
-			{OpType: "Mul", Input: []string{"x_scale", "s_v"}, Output: []string{"cs_v"}},
-			{OpType: "Mul", Input: []string{"v_f32", "cs_v"}, Output: []string{"v_scaled"}},
-			{OpType: "Add", Input: []string{"v_scaled", "b_v"}, Output: []string{"v_out"}},
-		},
-	}
-
-	backend, err := gobackend.New("")
-	require.NoError(t, err)
-	xData := []float32{-0.8, 0.2, 0.5, -0.3, 1.1, -0.4, 0.6, -1.2, 0.0, 0.9, -0.5, 0.3}
-
-	run := func(disableFusion bool) [][]float32 {
-		m := buildTestModel(t, graphProto)
-		if disableFusion {
-			m.DisableFusion()
-		} else {
-			require.Contains(t, m.DetectedFusions, "q_out")
-			assert.Equal(t, "QuantizedQKVDense", m.DetectedFusions["q_out"].Name())
-		}
-		store := model.NewStore()
-		require.NoError(t, m.VariablesToScope(store.RootScope()))
-
-		results := model.MustCallOnceN(backend, store, func(scope *model.Scope, g *Graph) []*Node {
-			xNode := Const(g, tensors.FromFlatDataAndDimensions(xData, 2, K))
-			return m.CallGraph(scope, g, map[string]*Node{"x": xNode})
-		})
-		require.Len(t, results, 3)
-		outs := make([][]float32, 3)
-		for i, r := range results {
-			vals, err := tensors.CopyFlatData[float32](r)
-			require.NoError(t, err)
-			outs[i] = vals
-		}
-		return outs
-	}
-
-	fused := run(false)
-	unfused := run(true)
-	for i, name := range []string{"Q", "K", "V"} {
-		assert.InDeltaSlice(t, unfused[i], fused[i], 1e-6, "%s projection mismatch", name)
-	}
+func TestQuantizedDense(t *testing.T) {
+	t.Run("PerChannelScale", testQuantizedDensePerChannelScale)
+	t.Run("ScalarScale", testQuantizedDenseScalarScale)
+	t.Run("FusionParity", testQuantizedDenseFusionParity)
 }

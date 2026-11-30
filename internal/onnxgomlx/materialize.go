@@ -4,6 +4,7 @@ package onnxgomlx
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/gomlx/compute-onnx/support/protos"
@@ -83,7 +84,35 @@ func TensorToScalarFloat64(t *tensors.Tensor) float64 {
 	return val
 }
 
-// nonConstantDependencies returns the non-constant dependencies (inputs, variables, or context-requiring ops)
+// TensorToInts converts elements of the tensor to a slice of ints.
+func TensorToInts(t *tensors.Tensor) []int {
+	res := make([]int, t.Size())
+	intType := reflect.TypeFor[int]()
+	t.ConstFlatData(func(flat any) {
+		valueOf := reflect.ValueOf(flat)
+		for ii := range valueOf.Len() {
+			elemV := valueOf.Index(ii)
+			res[ii] = elemV.Convert(intType).Interface().(int)
+		}
+	})
+	return res
+}
+
+// TensorToFloat64s converts elements of the tensor to a slice of float64s.
+func TensorToFloat64s(t *tensors.Tensor) []float64 {
+	res := make([]float64, t.Size())
+	float64Type := reflect.TypeFor[float64]()
+	t.ConstFlatData(func(flat any) {
+		valueOf := reflect.ValueOf(flat)
+		for ii := range valueOf.Len() {
+			elemV := valueOf.Index(ii)
+			res[ii] = elemV.Convert(float64Type).Interface().(float64)
+		}
+	})
+	return res
+}
+
+// NonConstantDependencies returns the non-constant dependencies (inputs, variables, or context-requiring ops)
 // of the subgraph producing nodeOutputName.
 //
 // convertedOutputs maps ONNX value names (graph inputs, variables, and node outputs)
@@ -100,6 +129,10 @@ func TensorToScalarFloat64(t *tensors.Tensor) float64 {
 // non-dynamic executions) or have already been folded into GoMLX Constant nodes. Without
 // checking convertedOutputs, Shape/Size subgraphs over concrete inputs would be falsely
 // classified as non-constant.
+func (m *Model) NonConstantDependencies(nodeOutputName string, convertedOutputs map[string]*Node) (inputs, variables []string, contextNodes []*protos.NodeProto) {
+	return m.nonConstantDependencies(nodeOutputName, convertedOutputs)
+}
+
 func (m *Model) nonConstantDependencies(nodeOutputName string, convertedOutputs map[string]*Node) (inputs, variables []string, contextNodes []*protos.NodeProto) {
 	visitedNodes := sets.Make[string]()
 	return m.recursiveNonConstantDependencies(nodeOutputName, visitedNodes, convertedOutputs, inputs, variables, contextNodes)
@@ -151,7 +184,7 @@ func (m *Model) recursiveNonConstantDependencies(name string, visitedNodes sets.
 		nonConstInputs = append(nonConstInputs, name)
 		return nonConstInputs, variables, contextNodes
 	}
-	if opRequiresContext(node.OpType) {
+	if opRequiresContext(node) {
 		contextNodes = append(contextNodes, node)
 	}
 	if node.OpType == "Shape" || node.OpType == "Size" {
@@ -330,7 +363,7 @@ func (m *Model) recursiveMaterializeConstantExpression(nodeOutputName string, g 
 		if !m.isVariableConstant(nodeOutputName) {
 			exceptions.Panicf("attempting to materialize as constant variable %q, which we don't think is constant", nodeOutputName)
 		}
-		t, err := ONNXTensorToGoMLX(m.Backend, tensorNode, m.getExternalDataReader())
+		t, err := ONNXTensorToGoMLX(m.Backend, tensorNode, m.GetExternalDataReader())
 		if err != nil {
 			panic(errors.WithMessagef(err, "attempting to materialize variable %q as constant", nodeOutputName))
 		}
@@ -345,7 +378,7 @@ func (m *Model) recursiveMaterializeConstantExpression(nodeOutputName string, g 
 	if !found {
 		exceptions.Panicf("ONNX node %q not found as the output of an Op, and not a constant either -- is this really a constant expression!?", nodeOutputName)
 	}
-	if opRequiresContext(onnxNode.OpType) {
+	if opRequiresContext(onnxNode) {
 		// Operation requires a context, which is not supported when materializing constant sub-expressions.
 		exceptions.Panicf("attempting to materialize expression with operation %q, which is not supported for materialization: %s", onnxNode.OpType, onnxNode)
 	}
@@ -404,7 +437,7 @@ func (m *Model) recursiveMaterializeConstantExpression(nodeOutputName string, g 
 	}
 
 	// And now convert the node itself.
-	m.convertNode(nil, g, onnxNode, constConvertedOutputs)
+	m.ConvertNode(nil, g, onnxNode, constConvertedOutputs)
 }
 
 // shapeSliceDimensions returns dims[start:end] according to ONNX Shape's optional start/end attributes.
@@ -463,7 +496,7 @@ func (m *Model) evalConstantTensor(name string, convertedOutputs map[string]*Nod
 	return res, true, true
 }
 
-// inspectGatherFromShape checks whether node is a Gather(Shape(x), const_indices) along axis 0/-1.
+// InspectGatherFromShape checks whether node is a Gather(Shape(x), const_indices) along axis 0/-1.
 //
 // This allows extracting statically known axes (e.g. hidden/head dimensions) as constants even when
 // other axes of x (e.g. batch or sequence length) are dynamic (-1).
@@ -472,6 +505,10 @@ func (m *Model) evalConstantTensor(name string, convertedOutputs map[string]*Nod
 // to their converted GoMLX *[Node], and may be nil when called at Parse time.
 // If handled is true and hasDynamic is false, constResult (when non-nil) holds the newly allocated
 // Int64 result tensor (which the caller owns and must FinalizeAll).
+func (m *Model) InspectGatherFromShape(node *protos.NodeProto, convertedOutputs map[string]*Node) (xName string, constResult *tensors.Tensor, hasDynamic, handled bool) {
+	return m.inspectGatherFromShape(node, convertedOutputs)
+}
+
 func (m *Model) inspectGatherFromShape(node *protos.NodeProto, convertedOutputs map[string]*Node) (xName string, constResult *tensors.Tensor, hasDynamic, handled bool) {
 	if m == nil || node == nil || node.OpType != "Gather" || len(node.Input) < 2 || node.Input[0] == "" || node.Input[1] == "" {
 		return "", nil, false, false
@@ -514,7 +551,7 @@ func (m *Model) inspectGatherFromShape(node *protos.NodeProto, convertedOutputs 
 	}
 
 	sliceDims := shapeSliceDimensions(shapeNode, inShape.Dimensions)
-	indices := tensorToInts(idxT)
+	indices := TensorToInts(idxT)
 	outVals := make([]int64, len(indices))
 	for i, idx := range indices {
 		if idx < 0 {

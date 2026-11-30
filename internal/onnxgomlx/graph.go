@@ -1,3 +1,5 @@
+// Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
+
 package onnxgomlx
 
 import (
@@ -8,16 +10,15 @@ import (
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/exceptions"
-	. "github.com/gomlx/gomlx/core/graph"
+	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/core/tensors"
-	"github.com/gomlx/gomlx/ml/layers/activation"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/gomlx/support/sets"
 	"github.com/gomlx/onnx-gomlx/onnx"
 )
 
-// sliceMap executes the given function sequentially for every element on in and returns a mapped slice.
-func sliceMap[In, Out any](in []In, fn func(e In) Out) (out []Out) {
+// SliceMap executes the given function sequentially for every element in in and returns a mapped slice.
+func SliceMap[In, Out any](in []In, fn func(e In) Out) (out []Out) {
 	out = make([]Out, len(in))
 	for ii, e := range in {
 		out[ii] = fn(e)
@@ -225,13 +226,13 @@ func (m *Model) recursiveCallGraph(scope *model.Scope, g *Graph, nodeOutputName 
 	}
 
 	// Convert the node itself.
-	m.convertNode(scope, g, onnxNode, convertedOutputs)
+	m.ConvertNode(scope, g, onnxNode, convertedOutputs)
 }
 
-// convertSubGraph converts an ONNX sub-graph (used in control flow ops like If) to GoMLX nodes.
+// ConvertSubGraph converts an ONNX sub-graph (used in control flow ops like If) to GoMLX nodes.
 // It takes the parent graph g and the sub-graph proto, along with the current convertedOutputs mapping.
 // Returns a slice of output nodes from the sub-graph in the order they appear in the sub-graph's output list.
-func (m *Model) convertSubGraph(scope *model.Scope, g *Graph, subGraphProto *protos.GraphProto, parentConvertedOutputs map[string]*Node) []*Node {
+func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *protos.GraphProto, parentConvertedOutputs map[string]*Node) []*Node {
 	// Create a new local scope for the sub-graph
 	// Note: Sub-graphs in ONNX can reference outputs from the parent graph
 	localConvertedOutputs := make(map[string]*Node)
@@ -245,7 +246,7 @@ func (m *Model) convertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 	// with main graph names).
 	subGraphInitializers := make(map[string]*protos.TensorProto)
 	savedVariables := make(map[string]*protos.TensorProto)
-	reader := m.getExternalDataReader()
+	reader := m.GetExternalDataReader()
 	for _, initializerProto := range subGraphProto.Initializer {
 		initializerName := initializerProto.Name
 		if initializerName == "" {
@@ -354,7 +355,7 @@ func (m *Model) convertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 					convertSubGraphOutput(inputName)
 				}
 				// Now convert this main model node and add to local outputs
-				m.convertNode(scope, g, mainNode, localConvertedOutputs)
+				m.ConvertNode(scope, g, mainNode, localConvertedOutputs)
 
 				// Also add to parent outputs so other branches/sub-graphs can reuse it
 				parentConvertedOutputs[outputName] = localConvertedOutputs[outputName]
@@ -389,7 +390,7 @@ func (m *Model) convertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 		}
 
 		// Now convert this node
-		m.convertNode(scope, g, node, localConvertedOutputs)
+		m.ConvertNode(scope, g, node, localConvertedOutputs)
 	}
 
 	// Convert all output nodes recursively (which will convert their dependencies)
@@ -410,317 +411,45 @@ func (m *Model) convertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 	return outputs
 }
 
-// opRequiresContext checks if the given operation type requires a context.
-// Currently only LSTM.
-func opRequiresContext(opType string) bool {
-	return opType == "LSTM"
+// opRequiresContext reports whether the given ONNX node requires a model scope / context
+// (and therefore cannot be evaluated during static constant materialization).
+func opRequiresContext(node *protos.NodeProto) bool {
+	if node == nil {
+		return false
+	}
+	spec, ok := LookupOp(node.Domain, node.OpType)
+	return ok && spec.RequiresContext
 }
 
-// convertNode converts a single ONNX node to a GoMLX node.
+// ConvertNode converts a single ONNX node to GoMLX node(s) by dispatching through the operator registry.
 //
 // convertedOutputs is used both as input and output: it maps ONNX value names
 // (graph inputs, variables, and node outputs) to their converted GoMLX *[Node].
 // It is seeded with the graph inputs and populated as nodes are converted.
 //
-// It panics (throw exceptions) in case of errors.
-//
-// TODO: One of ONNX broadcasting rule is not applied by default in GoMLX/XLA for binary operators, namely:
-//
-//	"The tensors that have too few dimensions can have their shapes prepended with a dimension of length 1 to satisfy property 2."
-//
-// See the definitions in:
-// . https://openxla.org/xla/broadcasting
-// . https://github.com/onnx/onnx/blob/main/docs/Broadcasting.md
-func (m *Model) convertNode(scope *model.Scope, g *Graph, node *protos.NodeProto, convertedOutputs map[string]*Node) {
+// It panics (throws exceptions) in case of errors.
+func (m *Model) ConvertNode(scope *model.Scope, g *Graph, node *protos.NodeProto, convertedOutputs map[string]*Node) {
 	if node.Overload != "" {
 		exceptions.Panicf("overload %q to in-model function in ONNX model not implemented in node %q", node.Overload, node.Name)
 	}
+	if !HasRegisteredOps() {
+		exceptions.Panicf("no ONNX ops registered when converting %s -- import github.com/gomlx/onnx-gomlx/onnx/parser or _ \"github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all\"", NodeToString(node))
+	}
 
-	// Convert the node: the usual case is that there is only one output.
-	// If the result is not nil, it is set to convertedOutputs[output[0]].
-	// Anything different must be implemented by the specific op switch.
-	var result *Node
-	inputs := sliceMap(node.Input, func(n string) *Node { return convertedOutputs[n] })
-	switch node.OpType {
-	// Binary operators: see the note on differences on default broadcasting.
-	case "Add":
-		result = m.convertArithmetic(node, Add, inputs[0], inputs[1])
-	case "Sub":
-		result = m.convertArithmetic(node, Sub, inputs[0], inputs[1])
-	case "Mul":
-		result = m.convertArithmetic(node, Mul, inputs[0], inputs[1])
-	case "Div":
-		result = m.convertArithmetic(node, Div, inputs[0], inputs[1])
-	case "Mod":
-		result = m.convertMod(node, inputs)
-	case "Pow":
-		result = m.convertPow(convertedOutputs, node, inputs)
-	case "And":
-		result = m.convertBinaryOp(LogicalAnd, inputs[0], inputs[1])
-	case "Or":
-		result = m.convertBinaryOp(LogicalOr, inputs[0], inputs[1])
-	case "Xor":
-		result = m.convertBinaryOp(LogicalXor, inputs[0], inputs[1])
-	case "BitwiseAnd":
-		result = m.convertBinaryOp(BitwiseAnd, inputs[0], inputs[1])
-	case "BitwiseOr":
-		result = m.convertBinaryOp(BitwiseOr, inputs[0], inputs[1])
-	case "BitwiseXor":
-		result = m.convertBinaryOp(BitwiseXor, inputs[0], inputs[1])
-	case "Equal":
-		result = m.convertBinaryOp(Equal, inputs[0], inputs[1])
-	case "Less":
-		result = m.convertBinaryOp(LessThan, inputs[0], inputs[1])
-	case "LessOrEqual":
-		result = m.convertBinaryOp(LessOrEqual, inputs[0], inputs[1])
-	case "Greater":
-		result = m.convertBinaryOp(GreaterThan, inputs[0], inputs[1])
-	case "GreaterOrEqual":
-		result = m.convertBinaryOp(GreaterOrEqual, inputs[0], inputs[1])
-
-	// Unary operators (float/complex required)
-	case "Sqrt":
-		result = Sqrt(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Exp":
-		result = Exp(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Log":
-		result = Log(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Erf":
-		result = Erf(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Relu":
-		result = activation.Relu(inputs[0])
-	case "Gelu":
-		if m.forceApproximateGelu || GetStringAttrOr(node, "approximate", "none") == "tanh" {
-			result = activation.GeluApproximate(inputs[0])
-		} else {
-			result = activation.Gelu(inputs[0])
-		}
-	case "FastGelu":
-		result = activation.GeluApproximate(inputs[0])
-	case "LeakyRelu":
-		result = m.convertLeakyRelu(node, inputs)
-	case "Elu":
-		result = m.convertElu(node, inputs)
-	case "Selu":
-		result = m.convertSelu(node, inputs)
-	case "HardSigmoid":
-		result = m.convertHardSigmoid(node, inputs)
-	case "HardSwish":
-		result = activation.HardSwish(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Swish", "Silu":
-		result = activation.Swish(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Abs":
-		result = Abs(inputs[0])
-	case "Neg":
-		result = Neg(inputs[0])
-	case "Sign":
-		result = Sign(inputs[0])
-	case "Ceil":
-		if inputs[0].DType().IsInt() {
-			result = Identity(inputs[0])
-		} else {
-			result = Ceil(inputs[0])
-		}
-	case "Floor":
-		if inputs[0].DType().IsInt() {
-			result = Identity(inputs[0])
-		} else {
-			result = Floor(inputs[0])
-		}
-	case "Identity":
-		result = Identity(inputs[0])
-	case "Not":
-		result = LogicalNot(inputs[0])
-	case "BitwiseNot":
-		result = BitwiseNot(inputs[0])
-	case "Tanh":
-		result = activation.Apply(activation.TypeTanh, m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Sin":
-		result = Sin(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Cos":
-		result = Cos(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Sigmoid":
-		result = activation.Apply(activation.TypeSigmoid, m.onnxImplicitFloatPromotion(inputs[0]))
-	case "IsNaN":
-		result = IsNaN(inputs[0])
-	case "IsInf":
-		result = convertIsInf(node, inputs)
-	case "Asinh":
-		result = Asinh(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Sinh":
-		result = Sinh(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Softplus":
-		result = onnxSoftplus(m.onnxImplicitFloatPromotion(inputs[0]))
-	case "Reciprocal":
-		result = Inverse(m.onnxImplicitFloatPromotion(inputs[0]))
-
-	// Ops with equivalents:
-	case "MatMul":
-		result = m.convertMatMul(inputs[0], inputs[1])
-	case "Einsum":
-		result = m.convertEinsum(node, inputs)
-
-	// Ops with special behavior:
-	case "Clip":
-		result = m.convertClip(node, inputs)
-	case "Where":
-		result = m.convertWhere(node, inputs)
-	case "Min":
-		result = m.convertMin(inputs)
-	case "Max":
-		result = m.convertMax(inputs)
-
-	// Ops with attributes:
-	case "Constant":
-		result = convertConstant(m, node, g)
-	case "Gather":
-		result = convertGather(m, convertedOutputs, node, inputs)
-	case "GatherBlockQuantized":
-		result = convertGatherBlockQuantized(node, inputs)
-	case "GatherElements":
-		result = convertGatherElements(node, inputs)
-	case "GatherND":
-		result = convertGatherND(node, inputs)
-	case "ScatterElements":
-		result = convertScatterElements(node, inputs)
-	case "Shape":
-		result = convertShape(node, inputs)
-	case "Size":
-		result = convertSize(inputs)
-	case "Concat":
-		result = m.convertConcat(node, inputs)
-	case "Softmax":
-		result = convertSoftmax(m, node, inputs)
-	case "LogSoftmax":
-		result = convertLogSoftmax(m, node, inputs)
-	case "Cast":
-		result = convertCast(node, inputs)
-	case "Transpose":
-		result = convertTranspose(node, inputs)
-	case "Gemm":
-		result = m.convertGemm(node, inputs)
-	case "Flatten":
-		result = convertFlatten(node, inputs)
-	case "DequantizeLinear":
-		result = m.convertDequantizeLinear(convertedOutputs, node, inputs)
-	case "QuantizeLinear":
-		result = convertQuantizeLinear(node, inputs)
-	case "MatMulInteger":
-		result = convertMatMulInteger(node, inputs)
-	case "QLinearMatMul":
-		result = convertQLinearMatMul(node, inputs)
-	case "MatMulNBits":
-		result = m.convertMatMulNBits(node, inputs)
-	case "ConvInteger":
-		result = convertConvInteger(node, inputs)
-	case "RandomNormalLike":
-		result = convertRandomNormalLike(scope, node, inputs)
-
-	// Ops that require constant sub-expression materialization:
-	// they take dynamic (graph) values in ONNX but only take static values in XLA
-	case "Squeeze":
-		result = convertSqueeze(m, convertedOutputs, node, inputs)
-	case "Unsqueeze":
-		result = convertUnsqueeze(m, convertedOutputs, node, inputs)
-	case "Slice":
-		result = convertSlice(m, convertedOutputs, node, inputs)
-	case "Reshape":
-		result = convertReshape(m, convertedOutputs, node, inputs)
-	case "ReduceMean":
-		result = convertReduceMean(m, convertedOutputs, node, inputs)
-	case "ReduceMax":
-		result = convertReduceMax(m, convertedOutputs, node, inputs)
-	case "ReduceMin":
-		result = convertReduceMin(m, convertedOutputs, node, inputs)
-	case "ReduceSum":
-		result = convertReduceSum(m, convertedOutputs, node, inputs)
-	case "ReduceProd":
-		result = convertReduceProd(m, convertedOutputs, node, inputs)
-	case "ReduceL2":
-		result = convertReduceL2(m, convertedOutputs, node, inputs)
-	case "ReduceLogSumExp":
-		result = convertReduceLogSumExp(m, convertedOutputs, node, inputs)
-	case "OneHot":
-		result = convertOneHot(m, convertedOutputs, node, inputs)
-	case "NonZero":
-		result = convertNonZero(m, convertedOutputs, node, inputs)
-	case "ConstantOfShape":
-		result = convertConstantOfShape(m, convertedOutputs, node, inputs)
-	case "Expand":
-		result = convertExpand(m, convertedOutputs, node, inputs)
-	case "Tile":
-		result = convertTile(m, convertedOutputs, node, inputs)
-	case "Range":
-		result = convertRange(m, convertedOutputs, node, inputs)
-	case "CumSum":
-		result = convertCumSum(m, convertedOutputs, node, inputs)
-	case "Unique":
-		result = convertUnique(m, convertedOutputs, node, inputs)
-
-	// Full ML layers ops:
-	case "LSTM":
-		result = convertLSTM(m, convertedOutputs, node, inputs)
-	case "Conv":
-		result = convertConv(m, convertedOutputs, node, inputs)
-	case "ConvTranspose":
-		result = convertConvTranspose(node, inputs)
-	case "AveragePool":
-		result = convertAveragePool(m, convertedOutputs, node, inputs)
-	case "MaxPool":
-		result = convertMaxPool(m, convertedOutputs, node, inputs)
-	case "GlobalAveragePool":
-		result = convertGlobalAveragePool(m, convertedOutputs, node, inputs)
-	case "Resize":
-		result = convertResize(m, convertedOutputs, node, inputs)
-	case "GridSample":
-		result = convertGridSample(node, inputs)
-	case "BatchNormalization":
-		result = convertBatchNormalization(m, convertedOutputs, node, inputs)
-	case "InstanceNormalization":
-		result = convertInstanceNormalization(node, inputs)
-	case "LayerNormalization":
-		result = convertLayerNormalization(m, convertedOutputs, node, inputs)
-	case "SimplifiedLayerNormalization":
-		result = convertSimplifiedLayerNormalization(m, convertedOutputs, node, inputs)
-	case "SkipSimplifiedLayerNormalization":
-		result = convertSkipSimplifiedLayerNormalization(m, convertedOutputs, node, inputs)
-	case "RotaryEmbedding":
-		result = convertRotaryEmbedding(m, convertedOutputs, node, inputs)
-	case "MultiHeadAttention":
-		result = convertMultiHeadAttention(m, convertedOutputs, node, inputs)
-	case "GroupQueryAttention":
-		result = convertGroupQueryAttention(m, convertedOutputs, node, inputs)
-
-	// Multiple outputs ops:
-	case "Pad":
-		result = convertPad(m, convertedOutputs, node, inputs)
-	case "DynamicQuantizeLinear":
-		result = convertDynamicQuantizeLinear(convertedOutputs, node, inputs)
-	case "Split":
-		result = convertSplit(m, convertedOutputs, node, inputs)
-	case "Trilu":
-		result = convertTrilu(m, convertedOutputs, node, inputs)
-	case "ScatterND":
-		result = convertScatterND(m, convertedOutputs, node, inputs)
-	case "TreeEnsembleClassifier":
-		result = convertTreeEnsembleClassifier(node, inputs, convertedOutputs)
-
-	// Control flow ops:
-	case "If":
-		result = convertIf(scope, m, convertedOutputs, node, inputs)
-
-	// Sorting/ranking ops:
-	case "TopK":
-		result = convertTopK(m, convertedOutputs, node, inputs)
-	case "ArgMax":
-		result = convertArgMax(node, inputs)
-	case "ArgMin":
-		result = convertArgMin(node, inputs)
-
-		// Ops not implemented:
-	default:
+	spec, ok := LookupOp(node.Domain, node.OpType)
+	if !ok || spec.Convert == nil {
 		exceptions.Panicf("unimplemented ONNX op %q in %s", node.OpType, NodeToString(node))
 	}
+
+	inputs := SliceMap(node.Input, func(n string) *Node { return convertedOutputs[n] })
+	result := spec.Convert(&OpContext{
+		Model:            m,
+		Scope:            scope,
+		Graph:            g,
+		Node:             node,
+		Inputs:           inputs,
+		ConvertedOutputs: convertedOutputs,
+	})
 	if result != nil {
 		convertedOutputs[node.Output[0]] = result
 	} else {
