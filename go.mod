@@ -5,11 +5,11 @@ go 1.27
 require (
 	github.com/chewxy/math32 v1.11.1
 	github.com/daulet/tokenizers v1.27.0
-	github.com/gomlx/compute v0.1.37
-	github.com/gomlx/compute-onnx v0.1.38
+	github.com/gomlx/compute v0.1.38-0.20261202204132-eb46844b497a
+	github.com/gomlx/compute-onnx v0.1.39-0.20261202204246-a07726d35559
 	github.com/gomlx/exceptions v0.0.3
-	github.com/gomlx/go-huggingface v0.4.44
-	github.com/gomlx/gomlx v0.28.43
+	github.com/gomlx/go-huggingface v0.4.45-0.20261202204350-efaa05f03b91
+	github.com/gomlx/gomlx v0.28.44-0.20261202204331-3522d3b261fa
 	github.com/janpfeifer/go-benchmarks v0.1.1
 	github.com/janpfeifer/must v0.2.0
 	github.com/parquet-go/parquet-go v0.29.0
@@ -35,9 +35,9 @@ require (
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
-	github.com/gomlx/compute-cuda v0.1.1 // indirect
-	github.com/gomlx/go-darwinml v0.1.15 // indirect
-	github.com/gomlx/go-xla v0.4.37 // indirect
+	github.com/gomlx/compute-cuda v0.1.2-0.20261202204243-50ddb67b2386 // indirect
+	github.com/gomlx/go-darwinml v0.1.16-0.20261202204250-bb2257c1466e // indirect
+	github.com/gomlx/go-xla v0.4.38-0.20261202204254-8e0195843d79 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/klauspost/compress v1.18.5 // indirect
