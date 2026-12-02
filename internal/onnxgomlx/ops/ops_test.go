@@ -1936,6 +1936,35 @@ func TestActivations(t *testing.T) {
 	}, 1e-4)
 }
 
+func TestSwish(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+	for _, tc := range []struct {
+		name  string
+		alpha float32
+		want  []float32
+	}{
+		{"ZeroAlpha", 0, []float32{-1, 0, 1}},
+		{"NegativeAlpha", -1, []float32{-1.7615942, 0, 0.23840584}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &onnxgomlx.Model{Proto: protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: 24}}}}
+			exec := MustNewExec(backend, func(x *Node) *Node {
+				node := &protos.NodeProto{OpType: "Swish", Input: []string{"x"}, Output: []string{"y"},
+					Attribute: []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: tc.alpha}}}
+				converted := map[string]*Node{"x": x}
+				m.ConvertNode(nil, x.Graph(), node, converted)
+				return converted["y"]
+			})
+			defer exec.Finalize()
+			result := exec.MustExec1([]float32{-2, 0, 2})
+			defer result.FinalizeAll()
+			require.InDeltaSlice(t, tc.want, result.Value(), 1e-6)
+		})
+	}
+}
+
 func TestGelu(t *testing.T) {
 	m := &onnxgomlx.Model{}
 	m.NodeOutputToNode = make(map[string]*protos.NodeProto)

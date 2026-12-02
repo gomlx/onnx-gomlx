@@ -43,7 +43,14 @@ func init() {
 	for _, opType := range []string{"Swish", "Silu"} {
 		onnxgomlx.RegisterOp(onnxgomlx.DomainONNX, opType, onnxgomlx.OpSpec{
 			Convert: func(ctx *onnxgomlx.OpContext) *Node {
-				return activation.Swish(ctx.Model.ImplicitFloatPromotion(ctx.Inputs[0]))
+				x := ctx.Model.ImplicitFloatPromotion(ctx.Inputs[0])
+				if ctx.Node.OpType == "Swish" {
+					alpha := onnxgomlx.GetFloatAttrOr(ctx.Node, "alpha", 1)
+					if alpha != 1 {
+						return Mul(x, activation.Apply(activation.TypeSigmoid, MulScalar(x, alpha)))
+					}
+				}
+				return activation.Swish(x)
 			},
 			InferShape: inferSameShape,
 		})
