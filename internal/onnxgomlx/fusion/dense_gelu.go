@@ -335,7 +335,12 @@ func denseActivationType(m *onnxgomlx.Model, node *protos.NodeProto) activation.
 		return activation.TypeSigmoid
 	case "Tanh":
 		return activation.TypeTanh
-	case "Swish", "Silu":
+	case "Swish":
+		if onnxgomlx.GetFloatAttrOr(node, "alpha", 1.0) != 1.0 {
+			return activation.TypeNone
+		}
+		return activation.TypeSilu
+	case "Silu":
 		return activation.TypeSilu
 	case "HardSwish":
 		return activation.TypeHardSwish

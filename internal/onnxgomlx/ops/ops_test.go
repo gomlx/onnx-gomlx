@@ -1936,6 +1936,64 @@ func TestActivations(t *testing.T) {
 	}, 1e-4)
 }
 
+func TestSwish(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		opType string
+		attrs  []*protos.AttributeProto
+		want   []float32
+	}{
+		{
+			name:   "DefaultAlpha",
+			opType: "Swish",
+			want:   []float32{-0.23840584, 0, 1.7615942},
+		},
+		{
+			name:   "ExplicitDefaultAlpha",
+			opType: "Swish",
+			attrs:  []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: 1.0}},
+			want:   []float32{-0.23840584, 0, 1.7615942},
+		},
+		{
+			name:   "ZeroAlpha",
+			opType: "Swish",
+			attrs:  []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: 0.0}},
+			want:   []float32{-1, 0, 1},
+		},
+		{
+			name:   "NegativeAlpha",
+			opType: "Swish",
+			attrs:  []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: -1.0}},
+			want:   []float32{-1.7615942, 0, 0.23840584},
+		},
+		{
+			name:   "Silu",
+			opType: "Silu",
+			want:   []float32{-0.23840584, 0, 1.7615942},
+		},
+	} {
+		m := &onnxgomlx.Model{
+			Proto: protos.ModelProto{
+				OpsetImport: []*protos.OperatorSetIdProto{{Version: 24}},
+			},
+		}
+		graphtest.RunTestGraphFn(t, tc.name, func(g *Graph) (inputs, outputs []*Node) {
+			x := Const(g, []float32{-2, 0, 2})
+			node := &protos.NodeProto{
+				OpType:    tc.opType,
+				Input:     []string{"x"},
+				Output:    []string{"y"},
+				Attribute: tc.attrs,
+			}
+			converted := map[string]*Node{"x": x}
+			m.ConvertNode(nil, g, node, converted)
+			inputs = []*Node{x}
+			outputs = []*Node{converted["y"]}
+			return
+		}, []any{tc.want}, 1e-6)
+	}
+}
+
 func TestGelu(t *testing.T) {
 	m := &onnxgomlx.Model{}
 	m.NodeOutputToNode = make(map[string]*protos.NodeProto)

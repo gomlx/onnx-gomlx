@@ -281,6 +281,7 @@ func testDenseDetectActivationPatterns(t *testing.T) {
 		{opType: "Relu", expected: "DenseRelu"},
 		{opType: "Sigmoid", expected: "DenseSigmoid"},
 		{opType: "Tanh", expected: "DenseTanh"},
+		{opType: "Swish", expected: "DenseSilu"},
 		{opType: "HardSwish", expected: "DenseHardSwish"},
 		{
 			opType: "LeakyRelu",
@@ -352,6 +353,7 @@ func testDenseActivationIntegration(t *testing.T) {
 	}
 
 	testCases := []struct {
+		name   string
 		opType string
 		attrs  []*protos.AttributeProto
 	}{
@@ -359,6 +361,12 @@ func testDenseActivationIntegration(t *testing.T) {
 		{opType: "Sigmoid"},
 		{opType: "Tanh"},
 		{opType: "HardSwish"},
+		{opType: "Swish"},
+		{
+			name:   "SwishCustomAlpha",
+			opType: "Swish",
+			attrs:  []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: -1}},
+		},
 		{
 			opType: "LeakyRelu",
 			attrs: []*protos.AttributeProto{
@@ -376,9 +384,13 @@ func testDenseActivationIntegration(t *testing.T) {
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.opType, func(t *testing.T) {
+		name := tc.name
+		if name == "" {
+			name = tc.opType
+		}
+		t.Run(name, func(t *testing.T) {
 			graphProto := &protos.GraphProto{
-				Name: "dense_" + tc.opType + "_test",
+				Name: "dense_" + name + "_test",
 				Input: []*protos.ValueInfoProto{
 					makeValueInfo("x", []int64{2, int64(inFeatures)}),
 				},
@@ -454,7 +466,7 @@ func testDenseActivationPreservesCustomAttributes(t *testing.T) {
 	for _, test := range []struct {
 		op, attr string
 		value    float32
-	}{{"HardSigmoid", "alpha", .20005}, {"HardSigmoid", "beta", .50005}, {"LeakyRelu", "alpha", .30005}, {"Selu", "alpha", 1.67331324}, {"Selu", "gamma", 1.05075098}} {
+	}{{"Swish", "alpha", 0}, {"Swish", "alpha", 1.0005}, {"HardSigmoid", "alpha", .20005}, {"HardSigmoid", "beta", .50005}, {"LeakyRelu", "alpha", .30005}, {"Selu", "alpha", 1.67331324}, {"Selu", "gamma", 1.05075098}} {
 		node := &protos.NodeProto{OpType: test.op, Attribute: []*protos.AttributeProto{{Name: test.attr, Type: protos.AttributeProto_FLOAT, F: test.value}}}
 		require.Equal(t, activation.TypeNone, denseActivationType(&onnxgomlx.Model{}, node), "parameterless activation kind cannot preserve %s %s=%v", test.op, test.attr, test.value)
 	}
@@ -463,6 +475,9 @@ func testDenseActivationPreservesCustomAttributes(t *testing.T) {
 		attrs []*protos.AttributeProto
 		kind  activation.Type
 	}{
+		{op: "Swish", kind: activation.TypeSilu},
+		{op: "Swish", attrs: []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: 1.0}}, kind: activation.TypeSilu},
+		{op: "Silu", kind: activation.TypeSilu},
 		{op: "HardSigmoid", kind: activation.TypeHardSigmoid},
 		{op: "LeakyRelu", attrs: []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: 0.3}}, kind: activation.TypeLeakyRelu},
 		{op: "LeakyRelu", kind: activation.TypeNone},
