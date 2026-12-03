@@ -1,6 +1,5 @@
-## Unreleased
-
-- Honor the ONNX Swish alpha attribute in standalone and Dense graphs.
+- 2026/12/03
+  - Honor the ONNX `Swish` `alpha` attribute in standalone conversion and Dense fusion (PR #149).
 
 ## v0.5.40 - 2026-12-01
 

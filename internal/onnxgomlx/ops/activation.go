@@ -40,21 +40,16 @@ func init() {
 		},
 		InferShape: inferSameShape,
 	})
-	for _, opType := range []string{"Swish", "Silu"} {
-		onnxgomlx.RegisterOp(onnxgomlx.DomainONNX, opType, onnxgomlx.OpSpec{
-			Convert: func(ctx *onnxgomlx.OpContext) *Node {
-				x := ctx.Model.ImplicitFloatPromotion(ctx.Inputs[0])
-				if ctx.Node.OpType == "Swish" {
-					alpha := onnxgomlx.GetFloatAttrOr(ctx.Node, "alpha", 1)
-					if alpha != 1 {
-						return Mul(x, activation.Apply(activation.TypeSigmoid, MulScalar(x, alpha)))
-					}
-				}
-				return activation.Swish(x)
-			},
-			InferShape: inferSameShape,
-		})
-	}
+	onnxgomlx.RegisterOp(onnxgomlx.DomainONNX, "Swish", onnxgomlx.OpSpec{
+		Convert:    convertSwish,
+		InferShape: inferSameShape,
+	})
+	onnxgomlx.RegisterOp(onnxgomlx.DomainONNX, "Silu", onnxgomlx.OpSpec{
+		Convert: func(ctx *onnxgomlx.OpContext) *Node {
+			return activation.Swish(ctx.Model.ImplicitFloatPromotion(ctx.Inputs[0]))
+		},
+		InferShape: inferSameShape,
+	})
 	onnxgomlx.RegisterOp(onnxgomlx.DomainONNX, "Tanh", onnxgomlx.OpSpec{
 		Convert: func(ctx *onnxgomlx.OpContext) *Node {
 			return activation.Apply(activation.TypeTanh, ctx.Model.ImplicitFloatPromotion(ctx.Inputs[0]))
@@ -102,4 +97,19 @@ func convertElu(ctx *onnxgomlx.OpContext) *Node {
 	x := ctx.Model.ImplicitFloatPromotion(ctx.Inputs[0])
 	zero := ScalarZero(x.Graph(), x.DType())
 	return Where(GreaterOrEqual(x, zero), x, MulScalar(Expm1(x), alpha))
+}
+
+// convertSwish converts an ONNX Swish node to a GoMLX node.
+//
+//	f(x) = x * sigmoid(alpha * x)
+//
+// See ONNX documentation in:
+// https://onnx.ai/onnx/operators/onnx__Swish.html
+func convertSwish(ctx *onnxgomlx.OpContext) *Node {
+	x := ctx.Model.ImplicitFloatPromotion(ctx.Inputs[0])
+	alpha := onnxgomlx.GetFloatAttrOr(ctx.Node, "alpha", 1.0)
+	if alpha != 1.0 {
+		return Mul(x, activation.Apply(activation.TypeSigmoid, MulScalar(x, alpha)))
+	}
+	return activation.Swish(x)
 }

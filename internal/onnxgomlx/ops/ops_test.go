@@ -1937,31 +1937,60 @@ func TestActivations(t *testing.T) {
 }
 
 func TestSwish(t *testing.T) {
-	backend, err := gobackend.New("")
-	require.NoError(t, err)
-	defer backend.Finalize()
 	for _, tc := range []struct {
-		name  string
-		alpha float32
-		want  []float32
+		name   string
+		opType string
+		attrs  []*protos.AttributeProto
+		want   []float32
 	}{
-		{"ZeroAlpha", 0, []float32{-1, 0, 1}},
-		{"NegativeAlpha", -1, []float32{-1.7615942, 0, 0.23840584}},
+		{
+			name:   "DefaultAlpha",
+			opType: "Swish",
+			want:   []float32{-0.23840584, 0, 1.7615942},
+		},
+		{
+			name:   "ExplicitDefaultAlpha",
+			opType: "Swish",
+			attrs:  []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: 1.0}},
+			want:   []float32{-0.23840584, 0, 1.7615942},
+		},
+		{
+			name:   "ZeroAlpha",
+			opType: "Swish",
+			attrs:  []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: 0.0}},
+			want:   []float32{-1, 0, 1},
+		},
+		{
+			name:   "NegativeAlpha",
+			opType: "Swish",
+			attrs:  []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: -1.0}},
+			want:   []float32{-1.7615942, 0, 0.23840584},
+		},
+		{
+			name:   "Silu",
+			opType: "Silu",
+			want:   []float32{-0.23840584, 0, 1.7615942},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m := &onnxgomlx.Model{Proto: protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: 24}}}}
-			exec := MustNewExec(backend, func(x *Node) *Node {
-				node := &protos.NodeProto{OpType: "Swish", Input: []string{"x"}, Output: []string{"y"},
-					Attribute: []*protos.AttributeProto{{Name: "alpha", Type: protos.AttributeProto_FLOAT, F: tc.alpha}}}
-				converted := map[string]*Node{"x": x}
-				m.ConvertNode(nil, x.Graph(), node, converted)
-				return converted["y"]
-			})
-			defer exec.Finalize()
-			result := exec.MustExec1([]float32{-2, 0, 2})
-			defer result.FinalizeAll()
-			require.InDeltaSlice(t, tc.want, result.Value(), 1e-6)
-		})
+		m := &onnxgomlx.Model{
+			Proto: protos.ModelProto{
+				OpsetImport: []*protos.OperatorSetIdProto{{Version: 24}},
+			},
+		}
+		graphtest.RunTestGraphFn(t, tc.name, func(g *Graph) (inputs, outputs []*Node) {
+			x := Const(g, []float32{-2, 0, 2})
+			node := &protos.NodeProto{
+				OpType:    tc.opType,
+				Input:     []string{"x"},
+				Output:    []string{"y"},
+				Attribute: tc.attrs,
+			}
+			converted := map[string]*Node{"x": x}
+			m.ConvertNode(nil, g, node, converted)
+			inputs = []*Node{x}
+			outputs = []*Node{converted["y"]}
+			return
+		}, []any{tc.want}, 1e-6)
 	}
 }
 
