@@ -1,3 +1,5 @@
+## v0.5.41 - 2026-12-04
+
 - 2026/12/03
   - Honor the ONNX `Swish` `alpha` attribute in standalone conversion and Dense fusion (PR #149).
 
