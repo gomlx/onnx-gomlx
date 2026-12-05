@@ -4,10 +4,10 @@ github.com/eliben/go-sentencepiece v0.7.0 h1:QpP9HpLXF7/TAZoskolXm7heEWkh9vpHVUg
 github.com/eliben/go-sentencepiece v0.7.0/go.mod h1:nNYk4aMzgBoI6QFp4LUG8Eu1uO9fHD9L5ZEre93o9+c=
 github.com/gofrs/flock v0.13.0 h1:95JolYOvGMqeH31+FC7D2+uULf6mG61mEZ/A8dRYMzw=
 github.com/gofrs/flock v0.13.0/go.mod h1:jxeyy9R1auM5S6JYDBhDt+E2TCo7DkratH4Pgi8P+Z0=
-github.com/gomlx/compute v0.1.38 h1:BvQJLbpofMRquBbFIPl4tSMvrGfe8sDHbinh3iEeM/A=
-github.com/gomlx/compute v0.1.38/go.mod h1:fzjvKz/KXBeY6mrgnDovo5wNKG/hs77A32MGLXyMp08=
-github.com/gomlx/go-huggingface v0.4.45 h1:H+ZUZGa5t7u0UE39+teJW1W6TdBDBsuFBc+2wuDdcpg=
-github.com/gomlx/go-huggingface v0.4.45/go.mod h1:gT5sifRu4YsCRl72QMTdErzPzC341cdXZuO1dgLjYd0=
+github.com/gomlx/compute v0.1.39 h1:sBwP94PG2mAN9QFHgdA8R7lUfSL3qjQ46PgQnR3P8Gs=
+github.com/gomlx/compute v0.1.39/go.mod h1:fzjvKz/KXBeY6mrgnDovo5wNKG/hs77A32MGLXyMp08=
+github.com/gomlx/go-huggingface v0.4.46 h1:6HyJqpY9etR6GTh5BC/SU9hzSLNPW5JyhzHK+wR0CR0=
+github.com/gomlx/go-huggingface v0.4.46/go.mod h1:uhKpCxN6czfftTzeoWHbNdfRIQLpBxXdY91meIl+smM=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
