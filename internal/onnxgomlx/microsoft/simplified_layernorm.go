@@ -4,10 +4,10 @@ package microsoft
 
 import (
 	"github.com/gomlx/compute-onnx/support/protos"
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/exceptions"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
-	"github.com/gomlx/gomlx/ml/layers/norm"
-	"github.com/gomlx/gomlx/ml/model"
+	"github.com/gomlx/gomlx/ml/nn"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
 )
 
@@ -37,11 +37,23 @@ func simplifiedLayerNormalization(node *protos.NodeProto, x, scale *Node) *Node 
 		axes[i] = axis + i
 	}
 
-	normalized := norm.RMSNorm(model.NewStore().RootScope(), x).
-		WithScale(false).
-		WithEpsilon(float64(epsilon)).
-		WithNormalizationAxes(axes...).
-		Done()
+	// If scale matches the normalized trailing axes (the standard RMSNorm layout),
+	// pass it directly into nn.RMSNorm so the scale multiply is fused inside FusedLayerNorm
+	// and residual-add + RMSNorm fusion (SkipSimplifiedLayerNormalization) can trigger.
+	if scale != nil && scale.Rank() == len(axes) {
+		matchesNormAxes := true
+		for i, ax := range axes {
+			if scale.Shape().Dimensions[i] != x.Shape().Dimensions[ax] {
+				matchesNormAxes = false
+				break
+			}
+		}
+		if matchesNormAxes {
+			return nn.RMSNorm(x, scale, axes, float64(epsilon), 0, dtypes.InvalidDType)
+		}
+	}
+
+	normalized := nn.RMSNorm(x, nil, axes, float64(epsilon), 0, dtypes.InvalidDType)
 
 	if scale.Rank() < inputRank {
 		scaleShape := make([]int, inputRank)

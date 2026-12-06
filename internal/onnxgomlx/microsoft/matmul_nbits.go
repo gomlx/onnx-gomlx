@@ -9,6 +9,8 @@ import (
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/exceptions"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
+	"github.com/gomlx/gomlx/ml/layers"
+	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/gomlx/ml/nn"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx/ops"
@@ -95,7 +97,14 @@ func convertMatMulNBits(ctx *onnxgomlx.OpContext) *Node {
 	}
 
 	g := a.Graph()
-	scales2D := Reshape(ConvertDType(scales, dtypes.Float32), n, blocks)
+	scalesForQuant := scales
+	switch scales.DType() {
+	case dtypes.Float32, dtypes.Float16, dtypes.BFloat16:
+		// Keep native float scale dtype (avoids extra casts and halves scale bandwidth for Float16/BFloat16).
+	default:
+		scalesForQuant = ConvertDType(scales, dtypes.Float32)
+	}
+	scales2D := Reshape(scalesForQuant, n, blocks)
 	zpNode := matMulNBitsZeroPoint(g, inputs, n, blocks, bits)
 
 	var weightNode *Node
@@ -115,7 +124,7 @@ func convertMatMulNBits(ctx *onnxgomlx.OpContext) *Node {
 		canSubByteFused := k == blocks*block &&
 			backend != nil &&
 			backend.Capabilities().Operations[compute.OpTypeFusedQuantizedDense] &&
-			backend.Capabilities().DTypes[subDType]
+			backend.Capabilities().Operations[compute.OpTypeBitcast]
 		if canSubByteFused {
 			err := exceptions.TryCatch[error](func() {
 				flatPacked := Reshape(packed, n, blocks*blobBytes)
@@ -138,6 +147,7 @@ func convertMatMulNBits(ctx *onnxgomlx.OpContext) *Node {
 		bias = ConvertDType(bias, a.DType())
 	}
 
+	quantizedMatmul := ctx.Scope != nil && model.GetParamOr(ctx.Scope, layers.ParamQuantizedMatmul, false)
 	cfg := QuantizedDenseConfig{
 		WeightQuantization: &Quantization{
 			Scheme:    compute.QuantLinear,
@@ -146,7 +156,8 @@ func convertMatMulNBits(ctx *onnxgomlx.OpContext) *Node {
 			BlockAxis: 1,
 			BlockSize: block,
 		},
-		WeightLayout: compute.DenseLayoutOutputsInput,
+		WeightLayout:    compute.DenseLayoutOutputsInput,
+		QuantizedMatmul: quantizedMatmul,
 	}
 	return nn.QuantizedDense(a, weightNode, bias, cfg)
 }
