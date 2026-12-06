@@ -2,7 +2,7 @@
 
 [![GoDev](https://img.shields.io/badge/go.dev-reference-007d9c?logo=go&logoColor=white)](https://pkg.go.dev/github.com/gomlx/onnx-gomlx?tab=doc)
 [![Slack](https://img.shields.io/badge/Slack-GoMLX-purple.svg?logo=slack)](https://app.slack.com/client/T029RQSE6/C08TX33BX6U)
-[![Sponsor GoMLX](https://img.shields.io/badge/Sponsor-GoMLX-pink?logo=github&style=round-square)](https://github.com/sponsors/gomlx)
+[![Sponsor GoMLX](https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa?logo=github)](https://github.com/sponsors/gomlx)
 <br/>
 [![Linux/amd64 Tests](https://github.com/gomlx/onnx-gomlx/actions/workflows/linux_amd64_tests.yaml/badge.svg)](https://github.com/gomlx/onnx-gomlx/actions/workflows/linux_amd64_tests.yaml)
 [![Linux/arm64 Tests](https://github.com/gomlx/onnx-gomlx/actions/workflows/linux_arm64_tests.yaml/badge.svg)](https://github.com/gomlx/onnx-gomlx/actions/workflows/linux_arm64_tests.yaml)
