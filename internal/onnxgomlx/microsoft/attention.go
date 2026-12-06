@@ -3,6 +3,7 @@
 package microsoft
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/gomlx/compute/dtypes"
@@ -212,38 +213,111 @@ func convertGroupQueryAttention(ctx *onnxgomlx.OpContext) *Node {
 	g := query.Graph()
 	qSeqLenDim := query.Shape().Dimensions[2]
 
-	var qSeqLenNode, qOffsets *Node
-	if qSeqLenDim > 0 {
-		qSeqLenNode = Scalar(g, dtypes.Int32, int32(qSeqLenDim))
-		qOffsets = Iota(g, shapes.Make(dtypes.Int32, qSeqLenDim), 0)
-	} else {
-		qSeqLenNode = ConvertDType(DimensionSize(query, 2), dtypes.Int32)
-		qOffsets = DynamicIota(g, dtypes.Int32, 0, DimensionSpecFor(query, 2))
+	// Share per-graph position/RoPE/mask helper nodes across all GQA layers that consume
+	// the same seqlens_k / cos_cache / sin_cache inputs and sequence geometry, avoiding
+	// 36x-72x redundant Sub/Add/Gather/GreaterOrEqual kernels per forward pass.
+	gqaCache := func(key string, build func() *Node) *Node {
+		if convertedOutputs != nil {
+			if cached, ok := convertedOutputs[key]; ok && cached != nil && cached.Graph() == g {
+				return cached
+			}
+		}
+		v := build()
+		if convertedOutputs != nil {
+			convertedOutputs[key] = v
+		}
+		return v
 	}
 
-	var startPos, posIDs *Node
+	var seqlensKKey string
+	if seqlensK != nil {
+		if len(node.Input) > 5 && node.Input[5] != "" {
+			seqlensKKey = fmt.Sprintf("in:%s", node.Input[5])
+		} else {
+			seqlensKKey = fmt.Sprintf("id:%d", seqlensK.Id())
+		}
+		seqlensK = gqaCache("__gomlx_gqa_seqlens:"+seqlensKKey, func() *Node { return seqlensK })
+	}
+
+	qSeqKey := fmt.Sprintf("%d", qSeqLenDim)
+	if qSeqLenDim <= 0 {
+		qSeqKey = fmt.Sprintf("dyn:%d", query.Id())
+	}
+
+	qOffsets := gqaCache("__gomlx_gqa_qoff:"+qSeqKey, func() *Node {
+		if qSeqLenDim > 0 {
+			return Iota(g, shapes.Make(dtypes.Int32, qSeqLenDim), 0)
+		}
+		return DynamicIota(g, dtypes.Int32, 0, DimensionSpecFor(query, 2))
+	})
+
+	var startPos, posIDs, kvValidLen *Node
+	var posKey string
 	if seqlensK != nil {
 		// seqlens_k[b] = total_valid_seq_len - 1, so current query starts at seqlens_k + 1 - qSeqLen.
-		startPos = Sub(AddScalar(seqlensK, 1), qSeqLenNode)             // [batch]
-		posIDs = Add(ExpandDims(startPos, -1), ExpandDims(qOffsets, 0)) // [batch, qSeqLen]
+		posKey = fmt.Sprintf("seq:%s:%s", seqlensKKey, qSeqKey)
+		kvValidLen = gqaCache("__gomlx_gqa_kvlen:"+seqlensKKey, func() *Node {
+			return AddScalar(seqlensK, 1) // [batch]
+		})
+		startPos = gqaCache("__gomlx_gqa_start:"+posKey, func() *Node {
+			var qSeqLenNode *Node
+			if qSeqLenDim > 0 {
+				qSeqLenNode = Scalar(g, dtypes.Int32, int32(qSeqLenDim))
+			} else {
+				qSeqLenNode = ConvertDType(DimensionSize(query, 2), dtypes.Int32)
+			}
+			return Sub(kvValidLen, qSeqLenNode) // [batch]
+		})
+		posIDs = gqaCache("__gomlx_gqa_pos:"+posKey, func() *Node {
+			return Add(ExpandDims(startPos, -1), ExpandDims(qOffsets, 0)) // [batch, qSeqLen]
+		})
 	} else if pastKey != nil && pastValue != nil {
-		var pastLenNode *Node
-		if pastKey.Shape().Dimensions[2] > 0 {
-			pastLenNode = Scalar(g, dtypes.Int32, int32(pastKey.Shape().Dimensions[2]))
+		pastLenDim := pastKey.Shape().Dimensions[2]
+		if pastLenDim > 0 {
+			posKey = fmt.Sprintf("past:%d:%s", pastLenDim, qSeqKey)
 		} else {
-			pastLenNode = ConvertDType(DimensionSize(pastKey, 2), dtypes.Int32)
+			posKey = fmt.Sprintf("pastdyn:%d:%s", pastKey.Id(), qSeqKey)
 		}
-		startPos = ExpandDims(pastLenNode, 0)              // [1]
-		posIDs = ExpandDims(Add(qOffsets, pastLenNode), 0) // [1, qSeqLen]
+		startPos = gqaCache("__gomlx_gqa_start:"+posKey, func() *Node {
+			var pastLenNode *Node
+			if pastLenDim > 0 {
+				pastLenNode = Scalar(g, dtypes.Int32, int32(pastLenDim))
+			} else {
+				pastLenNode = ConvertDType(DimensionSize(pastKey, 2), dtypes.Int32)
+			}
+			return ExpandDims(pastLenNode, 0) // [1]
+		})
+		posIDs = gqaCache("__gomlx_gqa_pos:"+posKey, func() *Node {
+			return Add(ExpandDims(startPos, -1), ExpandDims(qOffsets, 0)) // [1, qSeqLen]
+		})
 	} else {
-		startPos = Const(g, []int32{0})
-		posIDs = ExpandDims(qOffsets, 0) // [1, qSeqLen]
+		posKey = "zero:" + qSeqKey
+		startPos = gqaCache("__gomlx_gqa_start:"+posKey, func() *Node {
+			return Const(g, []int32{0})
+		})
+		posIDs = gqaCache("__gomlx_gqa_pos:"+posKey, func() *Node {
+			return ExpandDims(qOffsets, 0) // [1, qSeqLen]
+		})
 	}
 
 	if doRotary && cosCache != nil && sinCache != nil {
-		posIdx := ExpandDims(posIDs, -1) // [batch_or_1, qSeqLen, 1]
-		cos := ExpandDims(Gather(cosCache, posIdx), 1)
-		sin := ExpandDims(Gather(sinCache, posIdx), 1)
+		cosName := fmt.Sprintf("id:%d", cosCache.Id())
+		if len(node.Input) > 7 && node.Input[7] != "" {
+			cosName = "in:" + node.Input[7]
+		}
+		sinName := fmt.Sprintf("id:%d", sinCache.Id())
+		if len(node.Input) > 8 && node.Input[8] != "" {
+			sinName = "in:" + node.Input[8]
+		}
+		posIdx := gqaCache("__gomlx_gqa_posidx:"+posKey, func() *Node {
+			return ExpandDims(posIDs, -1) // [batch_or_1, qSeqLen, 1]
+		})
+		cos := gqaCache("__gomlx_gqa_cos:"+cosName+":"+posKey, func() *Node {
+			return ExpandDims(Gather(cosCache, posIdx), 1)
+		})
+		sin := gqaCache("__gomlx_gqa_sin:"+sinName+":"+posKey, func() *Node {
+			return ExpandDims(Gather(sinCache, posIdx), 1)
+		})
 		rope := pos.NewRoPEWithCosSin(cos, sin).WithInterleaved(rotaryInterleaved)
 		query = rope.Encode(query, 2)
 		key = rope.Encode(key, 2)
@@ -262,8 +336,12 @@ func convertGroupQueryAttention(ctx *onnxgomlx.OpContext) *Node {
 	presentValue := value
 	if pastKey != nil && pastValue != nil {
 		if useSharedBuffer {
-			startPosScalar := Reshape(Slice(startPos, AxisElem(0)))
-			zero := Const(g, int32(0))
+			startPosScalar := gqaCache("__gomlx_gqa_start_scalar:"+posKey, func() *Node {
+				return Reshape(Slice(startPos, AxisElem(0)))
+			})
+			zero := gqaCache("__gomlx_gqa_zero_i32", func() *Node {
+				return Const(g, int32(0))
+			})
 			presentKey = DynamicUpdateSlice(pastKey, key, []*Node{zero, zero, startPosScalar, zero})
 			presentValue = DynamicUpdateSlice(pastValue, value, []*Node{zero, zero, startPosScalar, zero})
 		} else {
@@ -272,30 +350,52 @@ func convertGroupQueryAttention(ctx *onnxgomlx.OpContext) *Node {
 		}
 	}
 
-	var kvOffsets *Node
-	if totalSeqLen := presentKey.Shape().Dimensions[2]; totalSeqLen > 0 {
-		kvOffsets = Iota(g, shapes.Make(dtypes.Int32, totalSeqLen), 0)
-	} else {
-		kvOffsets = DynamicIota(g, dtypes.Int32, 0, DimensionSpecFor(presentKey, 2))
-	}
-	qPositions := ExpandDims(ExpandDims(posIDs, 1), -1) // [batch_or_1, 1, qSeqLen, 1]
-	kvPositions := ExpandAxes(kvOffsets, 0, 1, 2)       // [1, 1, 1, kvTotalLen]
-	mask := GreaterOrEqual(qPositions, kvPositions)
-
-	if localWindowSize > 0 {
-		dist := Sub(qPositions, kvPositions)
-		mask = LogicalAnd(mask, LessThan(dist, Scalar(g, dtypes.Int32, int32(localWindowSize))))
-	}
-
 	scaleValue := float64(scale)
 	if scale <= 0 {
 		scaleValue = 1.0 / math.Sqrt(float64(headSize))
 	}
-	output, _ := attention.Core(query, presentKey, presentValue, attention.LayoutBHSD, attention.CoreOptions{
-		Scale:         scaleValue,
-		AttentionMask: mask,
-		ScoreSoftCap:  float64(softcap),
-	})
+
+	coreOpts := attention.CoreOptions{
+		Scale:        scaleValue,
+		ScoreSoftCap: float64(softcap),
+	}
+
+	// Fast decode path (single query token, no sliding window): pass QuerySeqLen=[1..1]
+	// and KVSeqLen=seqlens_k+1 directly to FusedScaledDotProductAttention instead of
+	// materializing a [B, 1, 1, kvCap] boolean mask. This eliminates the mask tensor and
+	// lets Split-KV FlashDecoding partition only the active [0..seqlens_k] tokens.
+	if qSeqLenDim == 1 && kvValidLen != nil && localWindowSize <= 0 &&
+		(query.Shape().Dimensions[0] <= 0 || kvValidLen.Shape().Dimensions[0] == query.Shape().Dimensions[0]) {
+		coreOpts.QuerySeqLen = gqaCache("__gomlx_gqa_qlen1:"+seqlensKKey, func() *Node {
+			return OnesLike(kvValidLen)
+		})
+		coreOpts.KVSeqLen = kvValidLen
+	} else {
+		totalSeqLen := presentKey.Shape().Dimensions[2]
+		kvKey := fmt.Sprintf("%d", totalSeqLen)
+		if totalSeqLen <= 0 {
+			kvKey = fmt.Sprintf("dyn:%d", presentKey.Id())
+		}
+		maskKey := fmt.Sprintf("__gomlx_gqa_mask:%s:%s:%d", posKey, kvKey, localWindowSize)
+		coreOpts.AttentionMask = gqaCache(maskKey, func() *Node {
+			var kvOffsets *Node
+			if totalSeqLen > 0 {
+				kvOffsets = Iota(g, shapes.Make(dtypes.Int32, totalSeqLen), 0)
+			} else {
+				kvOffsets = DynamicIota(g, dtypes.Int32, 0, DimensionSpecFor(presentKey, 2))
+			}
+			qPositions := ExpandDims(ExpandDims(posIDs, 1), -1) // [batch_or_1, 1, qSeqLen, 1]
+			kvPositions := ExpandAxes(kvOffsets, 0, 1, 2)       // [1, 1, 1, kvTotalLen]
+			mask := GreaterOrEqual(qPositions, kvPositions)
+			if localWindowSize > 0 {
+				dist := Sub(qPositions, kvPositions)
+				mask = LogicalAnd(mask, LessThan(dist, Scalar(g, dtypes.Int32, int32(localWindowSize))))
+			}
+			return mask
+		})
+	}
+
+	output, _ := attention.Core(query, presentKey, presentValue, attention.LayoutBHSD, coreOpts)
 
 	output = TransposeAllDims(output, 0, 2, 1, 3)
 	if output.Shape().IsDynamic() {

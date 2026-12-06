@@ -2,6 +2,7 @@
 
 - 2026/12/06
   - `internal/onnxgomlx/microsoft`:
+    - Deduplicated per-graph `GroupQueryAttention` position IDs, RoPE `cos`/`sin` `Gather`s, shared-buffer `startPos` scalar slices, and causal masks across layers in `ctx.ConvertedOutputs`, and passed `QuerySeqLen`/`KVSeqLen` directly to `attention.Core` on single-token decode (`qSeqLen == 1`, `local_window_size <= 0`) so Split-KV FlashDecoding partitions only active KV tokens without materializing a `[B, 1, 1, kvCap]` boolean mask.
     - Upgraded `GroupQueryAttention` to support `do_rotary=1` (`cos_cache`/`sin_cache` and `rotary_interleaved`, dispatching to `FusedRoPE`), `softcap` (`ScoreSoftCap`), packed QKV, dynamic batch/sequence dimensions, and pre-allocated shared-buffer KV caches (`past_present_share_buffer` via in-place `DynamicUpdateSlice` when `past_seq_len >= total_sequence_length` alongside `seqlens_k`).
     - Updated `SimplifiedLayerNormalization` and `SkipSimplifiedLayerNormalization` to pass matching scale tensors directly into `nn.RMSNorm`, enabling fused `FusedLayerNorm(RMSNorm: true)` scale multiplication and residual-add fusion (`FuseLayerNormResidual`).
     - Updated `MatMulNBits` to preserve native `Float16`/`BFloat16` scale dtypes (avoiding per-step `Float32` casts), propagate `layers.ParamQuantizedMatmul` from scope to `QuantizedDenseConfig.QuantizedMatmul` (enabling INT8 Tensor Core MMQ on CUDA), and allow sub-byte `Bitcast` (`Uint4`/`Uint2`) whenever `OpTypeBitcast` is supported (falling back cleanly via `TryCatch` if rejected).
