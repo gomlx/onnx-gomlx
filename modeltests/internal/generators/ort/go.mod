@@ -3,14 +3,14 @@ module github.com/gomlx/onnx-gomlx/modeltests/internal/generators/ort
 go 1.27
 
 require (
-	github.com/gomlx/go-huggingface v0.4.50
+	github.com/gomlx/go-huggingface v0.4.51-0.20261214162100-3cf382f99e42
 	github.com/yalue/onnxruntime_go v1.26.0
 )
 
 require (
 	github.com/eliben/go-sentencepiece v0.7.0 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
-	github.com/gomlx/compute v0.1.42 // indirect
+	github.com/gomlx/compute v0.1.43-0.20261214141208-8f724d01bb40 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	golang.org/x/sys v0.48.0 // indirect
