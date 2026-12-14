@@ -64,8 +64,8 @@ github.com/gomlx/exceptions v0.0.3 h1:HKnTgEjj4jlmhr8zVFkTP9qmV1ey7ypYYosQ8GzXWu
 github.com/gomlx/exceptions v0.0.3/go.mod h1:uHL0TQwJ0xaV2/snJOJV6hSE4yRmhhfymuYgNredGxU=
 github.com/gomlx/go-darwinml v0.1.21-0.20261214153744-a54a70b31fdc h1:N8d+D+8LHOsupJ901kMI/2D7de8rIKbyp4jQoEnRG2E=
 github.com/gomlx/go-darwinml v0.1.21-0.20261214153744-a54a70b31fdc/go.mod h1:2XRxA92/OiZkuVgwEDMt9GJBlr2C1dbtkRkZ/9YSxhs=
-github.com/gomlx/go-huggingface v0.4.50 h1:jqrTLPq8y5zf+lZ6uQklns0qtN6TBiRclYN+WxmAxSk=
-github.com/gomlx/go-huggingface v0.4.50/go.mod h1:oU2UYZ9UF8NmAuo4T752V+JOZVlayBvuauqtfP1hd88=
+github.com/gomlx/go-huggingface v0.4.51-0.20261214162100-3cf382f99e42 h1:jPgL0FcoDxOUyZJyt0ff6GRqqgfS6tK0bR/D/5hh4gg=
+github.com/gomlx/go-huggingface v0.4.51-0.20261214162100-3cf382f99e42/go.mod h1:AacnoydZp3/2s67p+Qq11o2HnX29D+LChvSX0rxgGdI=
 github.com/gomlx/go-xla v0.4.43-0.20261214142405-18ea2c3ae2d5 h1:pj9kLdnz9JX31F+EmEr4t9erdJRv6qML/5xXyJny3xI=
 github.com/gomlx/go-xla v0.4.43-0.20261214142405-18ea2c3ae2d5/go.mod h1:tsEXA9R2zjL6vwmYqwNouExxC9X07DJuCccTowpxIAI=
 github.com/gomlx/gomlx v0.28.50-0.20261214160533-fa5f942ae4b7 h1:cuPB9SDjuwH6HMnq5Nbu+WNZGETFSzZ9XOR2k3jGKtg=
