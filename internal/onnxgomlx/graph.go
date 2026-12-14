@@ -152,6 +152,13 @@ func (m *Model) CallGraph(scope *model.Scope, g *Graph, inputs map[string]*Node,
 	}
 
 	// Convert all nodes recursively, which will implicitly yield a topological order.
+	if g.AnnotationsEnabled() {
+		rootScope := "onnx"
+		if m.Proto.Graph != nil && m.Proto.Graph.Name != "" {
+			rootScope = "onnx/" + m.Proto.Graph.Name
+		}
+		defer g.PushAnnotationScope(rootScope)()
+	}
 	for _, target := range outputNames {
 		m.recursiveCallGraph(scope, g, target, convertedOutputs)
 	}
@@ -442,6 +449,17 @@ func (m *Model) ConvertNode(scope *model.Scope, g *Graph, node *protos.NodeProto
 	}
 
 	inputs := SliceMap(node.Input, func(n string) *Node { return convertedOutputs[n] })
+	if g.AnnotationsEnabled() {
+		tag := node.Name
+		if tag == "" {
+			if len(node.Output) > 0 && node.Output[0] != "" {
+				tag = node.Output[0]
+			} else {
+				tag = node.OpType
+			}
+		}
+		defer g.PushAnnotationScope(tag, map[string]string{"onnx_op": node.OpType})()
+	}
 	result := spec.Convert(&OpContext{
 		Model:            m,
 		Scope:            scope,
