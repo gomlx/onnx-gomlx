@@ -290,3 +290,4 @@ the structure of the codebase and their specific conventions.
   // Copyright 2023-2026 The GoMLX Authors. SPDX-License-Identifier: Apache-2.0
   ```
   Auto-generated files (`gen_*`) omit the copyright header and instead carry a comment identifying the generator tool.
+- **Profiling Annotations (`internal/onnxgomlx/{graph,fusion}.go`, EXPERIMENTAL)**: When `g.AnnotationsEnabled()` is true, `CallGraph`, `ConvertNode`, and `ensureFusionGroupConverted` automatically push ONNX model/node/fusion scopes (`onnx/<graph>`, ONNX node names, and `onnx_op`/`onnx_fusion` labels) onto `g.PushAnnotationScope(...)` with zero overhead when annotations are disabled.

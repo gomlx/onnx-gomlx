@@ -122,6 +122,13 @@ func (m *Model) ensureFusionGroupConverted(scope *model.Scope, g *Graph, cand Fu
 	}
 
 	// Emit the fused op.
+	if g.AnnotationsEnabled() {
+		tag := "fusion/" + cand.Name()
+		if outs := cand.OutputNames(); len(outs) > 0 && outs[0] != "" {
+			tag = outs[0]
+		}
+		defer g.PushAnnotationScope(tag, map[string]string{"onnx_fusion": cand.Name()})()
+	}
 	cand.Emit(scope, g, convertedOutputs)
 }
 

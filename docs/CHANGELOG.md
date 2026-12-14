@@ -1,3 +1,9 @@
+## Unreleased
+
+- 2026/12/14:
+  - `internal/onnxgomlx`:
+    - Added opt-in GoMLX profiling annotation scopes (`g.PushAnnotationScope`) in `CallGraph`, `ConvertNode`, and `ensureFusionGroupConverted` when `g.AnnotationsEnabled()` is true, tagging converted ops with ONNX node names and `onnx_op`/`onnx_fusion` labels (zero overhead when profiling annotations are disabled).
+
 ## v0.5.46 - 2026-12-13
 
 ## v0.5.45 - 2026-12-08
