@@ -72,47 +72,7 @@ func convertConvInteger(ctx *onnxgomlx.OpContext) *Node {
 		spatialAxes[i] = i + 2
 	}
 
-	var paddings [][2]int
-	switch autoPad {
-	case "NOTSET":
-		if pads != nil {
-			if len(pads) != 2*numSpatialDims {
-				exceptions.Panicf("ConvInteger: expected %d padding values, got %d", 2*numSpatialDims, len(pads))
-			}
-			paddings = make([][2]int, numSpatialDims)
-			for i := range numSpatialDims {
-				paddings[i] = [2]int{pads[i], pads[i+numSpatialDims]}
-			}
-		}
-	case "VALID":
-		// Zero padding (default).
-	case "SAME_UPPER", "SAME_LOWER":
-		paddings = make([][2]int, numSpatialDims)
-		for i := range numSpatialDims {
-			inDim := xI32.Shape().Dim(i + 2)
-			if inDim < 0 {
-				exceptions.Panicf("ConvInteger: auto_pad=%q with dynamic spatial axis %d is not supported", autoPad, i+2)
-			}
-			stride, dilation := 1, 1
-			if i < len(strides) {
-				stride = strides[i]
-			}
-			if i < len(dilations) {
-				dilation = dilations[i]
-			}
-			outDim := (inDim + stride - 1) / stride
-			effectiveKernel := (wI32.Shape().Dim(i+2)-1)*dilation + 1
-			totalPad := max((outDim-1)*stride+effectiveKernel-inDim, 0)
-			padBefore := totalPad / 2
-			padAfter := totalPad - padBefore
-			if autoPad == "SAME_LOWER" {
-				padBefore, padAfter = padAfter, padBefore
-			}
-			paddings[i] = [2]int{padBefore, padAfter}
-		}
-	default:
-		exceptions.Panicf("ConvInteger: unsupported auto_pad %q", autoPad)
-	}
+	paddings := computeSpatialPaddings("ConvInteger", xI32, wI32.Shape().Dimensions[2:], strides, dilations, pads, autoPad, 0)
 
 	axes := compute.ConvolveAxesConfig{
 		InputBatch:           0,

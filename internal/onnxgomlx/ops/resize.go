@@ -118,6 +118,14 @@ func resizeOutputSizes(m *onnxgomlx.Model, convertedOutputs map[string]*Node, no
 			}
 			out := make([]int, rank)
 			for i, s := range scales {
+				if inputDims[i] < 0 {
+					if s == 1 {
+						out[i] = inputDims[i]
+						continue
+					}
+					exceptions.Panicf("Resize: cannot scale dynamic axis %d by factor %g in %s",
+						i, s, onnxgomlx.NodeToString(node))
+				}
 				out[i] = max(int(float64(inputDims[i])*s), 1)
 			}
 			return out, scales
@@ -132,12 +140,15 @@ func resizeOutputSizes(m *onnxgomlx.Model, convertedOutputs map[string]*Node, no
 func resizeWithCoordinates(x *Node, sizes []int, scales []float64, mode, coordinateMode, nearestMode string) *Node {
 	for axis, outSize := range sizes {
 		inSize := x.Shape().Dimensions[axis]
+		if inSize == outSize && (scales == nil || scales[axis] == 1) {
+			continue
+		}
+		if inSize < 0 || outSize < 0 {
+			exceptions.Panicf("Resize: cannot resize dynamic axis %d (in=%d, out=%d)", axis, inSize, outSize)
+		}
 		scale := float64(outSize) / float64(inSize)
 		if scales != nil {
 			scale = scales[axis]
-		}
-		if inSize == outSize && scale == 1 {
-			continue
 		}
 		lower := make([]int64, outSize)
 		upper := make([]int64, outSize)

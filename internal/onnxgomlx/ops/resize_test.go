@@ -107,3 +107,45 @@ func TestResizeFloatInitializer(t *testing.T) {
 		})
 	}
 }
+
+func TestResizeDynamicBatchAxis(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+
+	exec := MustNewExec(backend, func(x *Node) *Node {
+		g := x.Graph()
+		node := &protos.NodeProto{
+			OpType: "Resize",
+			Input:  []string{"x", "", "scales"},
+			Output: []string{"result"},
+			Attribute: []*protos.AttributeProto{
+				{Name: "mode", Type: protos.AttributeProto_STRING, S: []byte("nearest")},
+				{Name: "coordinate_transformation_mode", Type: protos.AttributeProto_STRING, S: []byte("asymmetric")},
+				{Name: "nearest_mode", Type: protos.AttributeProto_STRING, S: []byte("floor")},
+			},
+		}
+		m := &onnxgomlx.Model{
+			VariableNameToValue: make(map[string]*protos.TensorProto),
+			NodeOutputToNode:    make(map[string]*protos.NodeProto),
+		}
+		return convertResize(&onnxgomlx.OpContext{
+			Model:            m,
+			ConvertedOutputs: map[string]*Node{"scales": Const(g, []float32{1, 1, 2, 2})},
+			Node:             node,
+			Inputs:           []*Node{x},
+		})
+	}).WithDynamicAxes([]string{"batch", "", "", ""})
+	defer exec.Finalize()
+
+	got1 := exec.MustExec1([][][][]float32{{{{1, 2}, {3, 4}}}})
+	defer got1.FinalizeAll()
+	require.Equal(t, [][][][]float32{{{{1, 1, 2, 2}, {1, 1, 2, 2}, {3, 3, 4, 4}, {3, 3, 4, 4}}}}, got1.Value())
+
+	got2 := exec.MustExec1([][][][]float32{{{{1, 2}, {3, 4}}}, {{{5, 6}, {7, 8}}}})
+	defer got2.FinalizeAll()
+	require.Equal(t, [][][][]float32{
+		{{{1, 1, 2, 2}, {1, 1, 2, 2}, {3, 3, 4, 4}, {3, 3, 4, 4}}},
+		{{{5, 5, 6, 6}, {5, 5, 6, 6}, {7, 7, 8, 8}, {7, 7, 8, 8}}},
+	}, got2.Value())
+}
