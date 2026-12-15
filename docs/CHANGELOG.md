@@ -1,3 +1,11 @@
+## Unreleased
+
+- 2026/12/15:
+  - `internal/onnxgomlx/ops`:
+    - Added `auto_pad` (`NOTSET`, `VALID`, `SAME_UPPER`, `SAME_LOWER`) support to `Conv`, `MaxPool`, and `AveragePool` (sharing spatial padding calculation with `ConvInteger`, including dynamic spatial axes when `stride == 1`).
+    - Added `ceil_mode` support to `MaxPool` and `AveragePool`.
+    - Fixed `Resize` to preserve dynamic unchanged axes (e.g., dynamic batch dimension with `scale == 1`) instead of collapsing them to size 1.
+
 ## v0.5.47 - 2026-12-14
 
 ## Unreleased

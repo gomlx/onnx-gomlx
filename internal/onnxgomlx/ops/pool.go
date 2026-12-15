@@ -18,18 +18,13 @@ func init() {
 func convertAveragePool(ctx *onnxgomlx.OpContext) *Node {
 	node, inputs := ctx.Node, ctx.Inputs
 	autoPad := onnxgomlx.GetStringAttrOr(node, "auto_pad", "NOTSET")
-	if autoPad != "NOTSET" {
-		exceptions.Panicf("AveragePool: support for attribute 'auto_pad' (%s) is not yet implemented", autoPad)
-	}
 	ceilMode := onnxgomlx.GetIntAttrOr(node, "ceil_mode", 0)
-	if ceilMode != 0 {
-		exceptions.Panicf("AveragePool: support for attribute 'ceil_mode' is not yet implemented")
-	}
 	countIncludePad := onnxgomlx.GetIntAttrOr(node, "count_include_pad", 0)
 	if countIncludePad != 0 {
 		exceptions.Panicf("AveragePool: support for attribute 'count_include_pad' is not yet implemented")
 	}
-	for _, dilation := range onnxgomlx.GetIntsAttrOr(node, "dilations", nil) {
+	dilations := onnxgomlx.GetIntsAttrOr(node, "dilations", nil)
+	for _, dilation := range dilations {
 		if dilation != 1 {
 			exceptions.Panicf("AveragePool: support for non-unit dilations is not yet implemented")
 		}
@@ -39,17 +34,7 @@ func convertAveragePool(ctx *onnxgomlx.OpContext) *Node {
 	pads := onnxgomlx.GetIntsAttrOr(node, "pads", nil)
 
 	x := inputs[0]
-
-	var paddings [][2]int
-	numSpatialDims := x.Rank() - 2
-	if pads != nil {
-		if len(pads) != 2*numSpatialDims {
-			exceptions.Panicf("invalid number of padding values: %d spatial axes, got %d padding values -- expected 2 pads per axis", numSpatialDims, len(pads))
-		}
-		for i := range numSpatialDims {
-			paddings = append(paddings, [2]int{pads[i], pads[i+numSpatialDims]})
-		}
-	}
+	paddings := computeSpatialPaddings("AveragePool", x, kernelShape, strides, dilations, pads, autoPad, ceilMode)
 
 	pool := MeanPool(x).ChannelsAxis(timage.ChannelsFirst).Strides(1)
 	if kernelShape != nil {
@@ -67,13 +52,7 @@ func convertAveragePool(ctx *onnxgomlx.OpContext) *Node {
 func convertMaxPool(ctx *onnxgomlx.OpContext) *Node {
 	node, inputs := ctx.Node, ctx.Inputs
 	autoPad := onnxgomlx.GetStringAttrOr(node, "auto_pad", "NOTSET")
-	if autoPad != "NOTSET" {
-		exceptions.Panicf("MaxPool: support for attribute 'auto_pad' (%s) is not yet implemented", autoPad)
-	}
 	ceilMode := onnxgomlx.GetIntAttrOr(node, "ceil_mode", 0)
-	if ceilMode != 0 {
-		exceptions.Panicf("MaxPool: support for attribute 'ceil_mode' is not yet implemented")
-	}
 	dilations := onnxgomlx.GetIntsAttrOr(node, "dilations", nil)
 	storageOrder := onnxgomlx.GetIntAttrOr(node, "storage_order", 0)
 	if storageOrder != 0 {
@@ -84,18 +63,7 @@ func convertMaxPool(ctx *onnxgomlx.OpContext) *Node {
 	pads := onnxgomlx.GetIntsAttrOr(node, "pads", nil)
 
 	x := inputs[0]
-
-	var paddings [][2]int
-	numSpatialDims := x.Rank() - 2
-	if pads != nil {
-		if len(pads) != 2*numSpatialDims {
-			exceptions.Panicf("invalid number of padding values: %d spatial axes, got %d padding values -- "+
-				"expected 2 pads per axis", numSpatialDims, len(pads))
-		}
-		for i := range numSpatialDims {
-			paddings = append(paddings, [2]int{pads[i], pads[i+numSpatialDims]})
-		}
-	}
+	paddings := computeSpatialPaddings("MaxPool", x, kernelShape, strides, dilations, pads, autoPad, ceilMode)
 
 	pool := MaxPool(x).ChannelsAxis(timage.ChannelsFirst).Strides(1)
 	if kernelShape != nil {
