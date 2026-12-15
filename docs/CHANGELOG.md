@@ -2,7 +2,9 @@
 
 - 2026/12/15:
   - `internal/onnxgomlx/fusion`:
-    - Added standalone activation pattern fusion (`activation.go`, `activation_test.go`) detecting `Mul(x, HardSigmoid(x, alpha=1/6, beta=0.5))` → `activation.HardSwish(x)` and `Mul(x, Sigmoid(x))` → `activation.Swish(x)` (both input orders, guarded against multi-consumer or graph-output gates). Eliminates 76 redundant elementwise nodes and 41% of intermediate tensor traffic on MobileNetV3-Small.
+    - Added standalone activation pattern fusion (`activation.go`, `activation_test.go`) detecting `Mul(x, HardSigmoid(x, alpha=1/6, beta=0.5))` → `activation.HardSwish(x)`, `Mul(x, Sigmoid(x))` → `activation.Swish(x)`, and standalone decomposed exact `GELU` (`0.5 * x * (1 + Erf(x / sqrt(2)))` across all 3 multiplication orders, allowing external consumers on `x`) → `activation.Gelu(x)` / `activation.GeluApproximate(x)` when forced. Eliminates 76 redundant elementwise nodes and 41% of intermediate tensor traffic on MobileNetV3-Small, and fuses standalone Conv-`GELU` blocks (e.g. 13 `GELU` blocks in PP-OCRv6).
+  - `internal/onnxgomlx/ops`:
+    - Updated `Clip` (`clip.go`) to emit a single `graph.Clamp` op when both `min` and `max` bounds are present (both legacy opset < 11 attributes and opset >= 11 scalar/same-shape tensor bounds), replacing separate `Max` + `Min` ops (e.g. 35 `ReLU6` layers in MobileNetV2).
 
 ## v0.5.48 - 2026-12-15
 

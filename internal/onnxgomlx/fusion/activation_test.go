@@ -3,6 +3,7 @@
 package fusion
 
 import (
+	"math"
 	"testing"
 
 	"github.com/gomlx/compute-onnx/support/protos"
@@ -140,6 +141,106 @@ func TestActivationFusion(t *testing.T) {
 
 			runFusedVsUnfused(t, g, map[string]*tensors.Tensor{
 				"x": tensors.FromValue(xData),
+			})
+		}
+	})
+
+	t.Run("StandaloneGelu_DetectionAndParity", func(t *testing.T) {
+		sqrt2 := float32(math.Sqrt2)
+		invSqrt2 := float32(1.0 / math.Sqrt2)
+		makeScalarInit := func(name string, v float32) *protos.TensorProto {
+			return &protos.TensorProto{
+				Name:      name,
+				DataType:  int32(protos.TensorProto_FLOAT),
+				FloatData: []float32{v},
+			}
+		}
+		variants := []struct {
+			name  string
+			nodes []*protos.NodeProto
+			inits []*protos.TensorProto
+			outs  []*protos.ValueInfoProto
+		}{
+			{
+				name: "Variant1_DivSqrt2_MulX_MulHalf",
+				inits: []*protos.TensorProto{
+					makeScalarInit("c_sqrt2", sqrt2),
+					makeScalarInit("c_one", 1.0),
+					makeScalarInit("c_half", 0.5),
+				},
+				nodes: []*protos.NodeProto{
+					{OpType: "Div", Input: []string{"x", "c_sqrt2"}, Output: []string{"s"}},
+					{OpType: "Erf", Input: []string{"s"}, Output: []string{"e"}},
+					{OpType: "Add", Input: []string{"e", "c_one"}, Output: []string{"a"}},
+					{OpType: "Mul", Input: []string{"x", "a"}, Output: []string{"m1"}},
+					{OpType: "Mul", Input: []string{"m1", "c_half"}, Output: []string{"y"}},
+				},
+				outs: []*protos.ValueInfoProto{makeValueInfo("y", []int64{2, 8})},
+			},
+			{
+				name: "Variant2_MulInvSqrt2_MulHalfX_WithResidual",
+				inits: []*protos.TensorProto{
+					makeScalarInit("c_inv", invSqrt2),
+					makeScalarInit("c_one", 1.0),
+					makeScalarInit("c_half", 0.5),
+				},
+				nodes: []*protos.NodeProto{
+					{OpType: "Mul", Input: []string{"c_inv", "x"}, Output: []string{"s"}},
+					{OpType: "Erf", Input: []string{"s"}, Output: []string{"e"}},
+					{OpType: "Add", Input: []string{"c_one", "e"}, Output: []string{"a"}},
+					{OpType: "Mul", Input: []string{"x", "c_half"}, Output: []string{"hx"}},
+					{OpType: "Mul", Input: []string{"hx", "a"}, Output: []string{"g"}},
+					// Residual connection gives x a 3rd consumer!
+					{OpType: "Add", Input: []string{"g", "x"}, Output: []string{"y"}},
+				},
+				outs: []*protos.ValueInfoProto{makeValueInfo("y", []int64{2, 8})},
+			},
+			{
+				name: "Variant3_DivSqrt2_MulHalf_MulX",
+				inits: []*protos.TensorProto{
+					makeScalarInit("c_sqrt2", sqrt2),
+					makeScalarInit("c_one", 1.0),
+					makeScalarInit("c_half", 0.5),
+				},
+				nodes: []*protos.NodeProto{
+					{OpType: "Div", Input: []string{"x", "c_sqrt2"}, Output: []string{"s"}},
+					{OpType: "Erf", Input: []string{"s"}, Output: []string{"e"}},
+					{OpType: "Add", Input: []string{"e", "c_one"}, Output: []string{"a"}},
+					{OpType: "Mul", Input: []string{"a", "c_half"}, Output: []string{"ha"}},
+					{OpType: "Mul", Input: []string{"ha", "x"}, Output: []string{"y"}},
+				},
+				outs: []*protos.ValueInfoProto{makeValueInfo("y", []int64{2, 8})},
+			},
+		}
+
+		for _, tc := range variants {
+			t.Run(tc.name, func(t *testing.T) {
+				g := &protos.GraphProto{
+					Name:        tc.name,
+					Input:       []*protos.ValueInfoProto{makeValueInfo("x", []int64{2, 8})},
+					Output:      tc.outs,
+					Initializer: tc.inits,
+					Node:        tc.nodes,
+				}
+				raw, err := proto.Marshal(&protos.ModelProto{
+					IrVersion:   8,
+					OpsetImport: []*protos.OperatorSetIdProto{{Version: 12}},
+					Graph:       g,
+				})
+				require.NoError(t, err)
+				m, err := onnxgomlx.Parse(raw)
+				require.NoError(t, err)
+				geluOut := "y"
+				if tc.name == "Variant2_MulInvSqrt2_MulHalfX_WithResidual" {
+					geluOut = "g"
+				}
+				cand, ok := m.DetectedFusions[geluOut]
+				require.True(t, ok, "expected standalone GELU fusion for %s", tc.name)
+				require.Equal(t, "FusedGelu", cand.Name())
+
+				runFusedVsUnfused(t, g, map[string]*tensors.Tensor{
+					"x": tensors.FromValue(xData),
+				})
 			})
 		}
 	})
