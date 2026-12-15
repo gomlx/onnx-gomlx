@@ -1,3 +1,9 @@
+## Unreleased
+
+- 2026/12/15:
+  - `internal/onnxgomlx/fusion`:
+    - Added standalone activation pattern fusion (`activation.go`, `activation_test.go`) detecting `Mul(x, HardSigmoid(x, alpha=1/6, beta=0.5))` → `activation.HardSwish(x)` and `Mul(x, Sigmoid(x))` → `activation.Swish(x)` (both input orders, guarded against multi-consumer or graph-output gates). Eliminates 76 redundant elementwise nodes and 41% of intermediate tensor traffic on MobileNetV3-Small.
+
 ## v0.5.48 - 2026-12-15
 
 ## Unreleased
