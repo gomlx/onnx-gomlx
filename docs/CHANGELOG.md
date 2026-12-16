@@ -1,5 +1,10 @@
 ## Unreleased
 
+- 2026/12/17:
+  - `internal/onnxgomlx/microsoft`:
+    - Implemented `com.microsoft.MatMulBnb4` (`matmul_bnb4.go`, `matmul_bnb4_test.go`) supporting both NF4 (`quant_type=1`) and FP4 (`quant_type=0`): delegates row-aligned NF4 blocks (`K % block_size == 0`) to `nn.QuantizedDense` with `compute.QuantNF4` + `PackedDType: dtypes.Uint4` (swapping high-nibble-first to GoMLX's low-nibble-first order), and handles cross-row flat blocks (`K % block_size != 0`, e.g. `K=96, block_size=64` in `Xenova/convnext-tiny-224:bnb4`) and FP4 via flat-block lookup dequantization + `MatMul`.
+    - Updated `com.microsoft.MatMulNBits` (`matmul_nbits.go`) to pass packed `Uint8` weights with `WeightQuantization.PackedDType` (`Uint4`/`Uint2`) instead of requiring `OpTypeBitcast` + native sub-byte `DType`, preserving 4-bit packed weights across `compute-onnx`, `compute-cuda`, and `gobackend`.
+
 - 2026/12/16:
   - `internal/onnxgomlx/ops`:
     - Updated `convertGlobalAveragePool` (`pool.go`) to check only spatial axes (`axis >= 2`) for dynamic dimensions instead of the entire tensor shape (`x.Shape().IsDynamic()`), so models with a dynamic batch dimension and static spatial dimensions lower `GlobalAveragePool` via `graph.MeanPool` (`ReduceWindow`) instead of `ReduceAndKeep(..., ReduceMean, ...)`. Added `TestGlobalAveragePoolDynamicBatchUsesMeanPool` in `pool_test.go`.
