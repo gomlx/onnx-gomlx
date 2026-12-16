@@ -175,12 +175,14 @@ func resizeWithCoordinates(x *Node, sizes []int, scales []float64, mode, coordin
 			weights[i] = coordinate - float64(lower[i])
 		}
 		g := x.Graph()
-		lo := ONNXGather(x, Const(g, lower), axis)
+		// lower and upper are already clamped to [0, inSize-1], so GatherAxis can be called directly
+		// without negative-index normalization or axis-0 transposes.
+		lo := GatherAxis(x, Const(g, lower), axis)
 		if mode == "nearest" {
 			x = lo
 			continue
 		}
-		hi := ONNXGather(x, Const(g, upper), axis)
+		hi := GatherAxis(x, Const(g, upper), axis)
 		weight := ConvertDType(Const(g, weights), x.DType())
 		weight = BroadcastLike(weight, lo, axis)
 		x = Add(Mul(lo, OneMinus(weight)), Mul(hi, weight))

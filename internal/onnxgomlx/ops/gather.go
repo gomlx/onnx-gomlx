@@ -54,36 +54,7 @@ func NormalizeNegativeIndicesForAxis(data, indices *Node, axis int) *Node {
 // ONNXGather implements ONNX Gather along gatherAxis (already adjusted to [0, data.Rank())).
 func ONNXGather(data, indices *Node, gatherAxis int) *Node {
 	normalizedIndices := NormalizeNegativeIndicesForAxis(data, indices, gatherAxis)
-
-	expandedIndices := ExpandAxes(normalizedIndices, -1)
-	if gatherAxis == 0 {
-		return Gather(data, expandedIndices)
-	}
-
-	axesPermutation := make([]int, data.Rank())
-	for axis := range axesPermutation {
-		if axis == 0 {
-			axesPermutation[axis] = gatherAxis
-		} else if axis <= gatherAxis {
-			axesPermutation[axis] = axis - 1
-		} else {
-			axesPermutation[axis] = axis
-		}
-	}
-	transposedData := TransposeAllAxes(data, axesPermutation...)
-	transposed := Gather(transposedData, expandedIndices)
-
-	axesPermutation = make([]int, transposed.Rank())
-	for axis := range axesPermutation {
-		if axis < gatherAxis {
-			axesPermutation[axis] = indices.Rank() + axis
-		} else if axis < gatherAxis+indices.Rank() {
-			axesPermutation[axis] = axis - gatherAxis
-		} else {
-			axesPermutation[axis] = axis
-		}
-	}
-	return TransposeAllAxes(transposed, axesPermutation...)
+	return GatherAxis(data, normalizedIndices, gatherAxis)
 }
 
 // convertGatherND converts an ONNX GatherND node to a GoMLX node.

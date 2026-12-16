@@ -2,6 +2,7 @@
 
 - 2026/12/16:
   - `internal/onnxgomlx/ops`:
+    - Updated `ONNXGather` (`gather.go`) to use GoMLX's new `graph.GatherAxis` instead of manually transposing `data` to axis 0 and back, and updated `resizeWithCoordinates` (`resize.go`) to call `graph.GatherAxis` directly on pre-clamped non-negative coordinate indices (eliminating redundant `Less`/`Where`/`Add` normalization and full-tensor 4D transposes on `Resize`).
     - Simplified `ConvTranspose` (`conv_transpose.go`) to delegate to GoMLX's new `graph.ConvTranspose` builder instead of manually reversing/transposing weights and computing `ConvGeneral` input-dilation paddings.
 
 - 2026/12/15:
