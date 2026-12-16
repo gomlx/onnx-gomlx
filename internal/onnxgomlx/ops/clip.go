@@ -29,13 +29,24 @@ func convertClip(ctx *onnxgomlx.OpContext) *Node {
 	inputs := ctx.Inputs
 	if m.GetOpsetVersion(11) < 11 {
 		x := inputs[0]
-		if attr := onnxgomlx.GetNodeAttr(node, "min", false); attr != nil {
-			onnxgomlx.AssertNodeAttrType(node, attr, protos.AttributeProto_FLOAT)
-			x = MaxScalar(x, attr.F)
+		minAttr := onnxgomlx.GetNodeAttr(node, "min", false)
+		maxAttr := onnxgomlx.GetNodeAttr(node, "max", false)
+		if minAttr != nil {
+			onnxgomlx.AssertNodeAttrType(node, minAttr, protos.AttributeProto_FLOAT)
 		}
-		if attr := onnxgomlx.GetNodeAttr(node, "max", false); attr != nil {
-			onnxgomlx.AssertNodeAttrType(node, attr, protos.AttributeProto_FLOAT)
-			x = MinScalar(x, attr.F)
+		if maxAttr != nil {
+			onnxgomlx.AssertNodeAttrType(node, maxAttr, protos.AttributeProto_FLOAT)
+		}
+		if minAttr != nil && maxAttr != nil {
+			g := x.Graph()
+			dt := x.DType()
+			return Clamp(Scalar(g, dt, minAttr.F), x, Scalar(g, dt, maxAttr.F))
+		}
+		if minAttr != nil {
+			x = MaxScalar(x, minAttr.F)
+		}
+		if maxAttr != nil {
+			x = MinScalar(x, maxAttr.F)
 		}
 		return x
 	}
@@ -51,5 +62,20 @@ func convertClip(ctx *onnxgomlx.OpContext) *Node {
 	if !hasMin && hasMax {
 		return ConvertBinaryOp(m, Min, inputs[0], inputs[2])
 	}
-	return ConvertBinaryOp(m, Min, inputs[2], ConvertBinaryOp(m, Max, inputs[0], inputs[1]))
+	x, minNode := m.CheckOrPromoteDTypes(inputs[0], inputs[1])
+	x, maxNode := m.CheckOrPromoteDTypes(x, inputs[2])
+	if minNode.DType() != x.DType() {
+		minNode = ConvertDType(minNode, x.DType())
+	}
+	if !minNode.IsScalar() && minNode.Shape().Size() == 1 {
+		minNode = Reshape(minNode)
+	}
+	if !maxNode.IsScalar() && maxNode.Shape().Size() == 1 {
+		maxNode = Reshape(maxNode)
+	}
+	if (minNode.IsScalar() || minNode.Shape().Equal(x.Shape())) &&
+		(maxNode.IsScalar() || maxNode.Shape().Equal(x.Shape())) {
+		return Clamp(minNode, x, maxNode)
+	}
+	return ConvertBinaryOp(m, Min, maxNode, ConvertBinaryOp(m, Max, x, minNode))
 }
