@@ -84,16 +84,22 @@ func convertMaxPool(ctx *onnxgomlx.OpContext) *Node {
 func convertGlobalAveragePool(ctx *onnxgomlx.OpContext) *Node {
 	x := ctx.Inputs[0]
 	spatialDims := x.Rank() - 2
-	if x.Shape().IsDynamic() {
+	window := make([]int, spatialDims)
+	hasDynamicSpatial := false
+	for i := range spatialDims {
+		dim := x.Shape().Dim(i + 2)
+		if dim < 0 {
+			hasDynamicSpatial = true
+			break
+		}
+		window[i] = dim
+	}
+	if hasDynamicSpatial {
 		spatialAxes := make([]int, spatialDims)
 		for i := range spatialAxes {
 			spatialAxes[i] = i + 2
 		}
 		return ReduceAndKeep(x, ReduceMean, spatialAxes...)
-	}
-	window := make([]int, spatialDims)
-	for i := range window {
-		window[i] = x.Shape().Dim(i + 2)
 	}
 	pool := MeanPool(x).ChannelsAxis(timage.ChannelsFirst).Strides(1).WindowPerAxis(window...)
 	return pool.Done()
