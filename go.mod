@@ -9,7 +9,7 @@ require (
 	github.com/gomlx/compute-onnx v0.1.45
 	github.com/gomlx/exceptions v0.0.3
 	github.com/gomlx/go-huggingface v0.4.52
-	github.com/gomlx/gomlx v0.28.51
+	github.com/gomlx/gomlx v0.28.52-0.20261216103753-9a5ee139d2bb
 	github.com/janpfeifer/go-benchmarks v0.1.1
 	github.com/janpfeifer/must v0.2.0
 	github.com/parquet-go/parquet-go v0.29.0

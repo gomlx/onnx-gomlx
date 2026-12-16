@@ -13,8 +13,8 @@ func init() {
 	onnxgomlx.RegisterConverter(onnxgomlx.DomainONNX, "ConvTranspose", convertConvTranspose)
 }
 
-// convertConvTranspose lowers ONNX ConvTranspose to a convolution over an input-dilated
-// operand with spatially reversed weights and transposed input/output channel axes.
+// convertConvTranspose converts an ONNX ConvTranspose node using GoMLX's [ConvTranspose]
+// builder (which wraps [ConvGeneral] with input dilations and kernel rearrangement).
 //
 // See ONNX documentation in:
 // https://onnx.ai/onnx/operators/onnx__ConvTranspose.html
@@ -48,10 +48,8 @@ func convertConvTranspose(ctx *onnxgomlx.OpContext) *Node {
 
 	steps, rates := make([]int, spatial), make([]int, spatial)
 	padding := make([][2]int, spatial)
-	axes := make([]int, spatial)
 	autoPad := onnxgomlx.GetStringAttrOr(node, "auto_pad", "NOTSET")
 	for i := range spatial {
-		axes[i] = i + 2
 		steps[i], rates[i] = 1, 1
 		if strides != nil {
 			steps[i] = strides[i]
@@ -99,20 +97,19 @@ func convertConvTranspose(ctx *onnxgomlx.OpContext) *Node {
 				before, after = after, before
 			}
 		}
-		padding[i] = [2]int{effective - 1 - before, effective - 1 - after + extra}
+		padding[i] = [2]int{before, after}
 	}
 
-	w = Reverse(w, axes...)
-	if groups == 1 {
-		w = Transpose(w, 0, 1)
-	} else {
-		dims := append([]int{groups, w.Shape().Dim(0) / groups, w.Shape().Dim(1)}, w.Shape().Dimensions[2:]...)
-		w = Transpose(Reshape(w, dims...), 1, 2)
-		w = Reshape(w, append([]int{dims[0] * dims[2], dims[1]}, dims[3:]...)...)
+	ct := ConvTranspose(x, w).
+		ChannelsAxis(images.ChannelsFirst).
+		StridePerAxis(steps...).
+		DilationPerAxis(rates...).
+		PaddingPerDim(padding).
+		ChannelGroupCount(groups)
+	if outputPads != nil {
+		ct = ct.OutputPaddingPerAxis(outputPads...)
 	}
-
-	result := Convolve(x, w).ChannelsAxis(images.ChannelsFirst).
-		InputDilationPerAxis(steps...).DilationPerAxis(rates...).PaddingPerDim(padding).ChannelGroupCount(groups).Done()
+	result := ct.Done()
 	if len(inputs) > 2 && inputs[2] != nil {
 		dims := make([]int, x.Rank())
 		for i := range dims {
