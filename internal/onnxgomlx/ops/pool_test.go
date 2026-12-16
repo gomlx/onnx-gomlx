@@ -264,3 +264,33 @@ func TestPoolAutoPadAndCeilMode(t *testing.T) {
 		require.Equal(t, []float32{9, 7, 7, 1}, vals[1][0])
 	})
 }
+
+func TestGlobalAveragePoolDynamicBatchUsesMeanPool(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+
+	usedReduceWindow := false
+	exec := MustNewExec(backend, func(x *Node) *Node {
+		out := convertGlobalAveragePool(&onnxgomlx.OpContext{
+			Node:   &protos.NodeProto{OpType: "GlobalAveragePool"},
+			Inputs: []*Node{x},
+		})
+		for _, n := range x.Graph().Nodes() {
+			if n.Type() == NodeTypeReduceWindow {
+				usedReduceWindow = true
+			}
+		}
+		return out
+	}).WithDynamicAxes([]string{"batch", "", "", ""})
+	defer exec.Finalize()
+
+	got := exec.MustExec1([][][][]float32{
+		{{{1, 2}, {3, 4}}},
+		{{{10, 20}, {30, 40}}},
+	})
+	defer got.FinalizeAll()
+	require.True(t, usedReduceWindow, "GlobalAveragePool with dynamic batch and static spatial dims should use MeanPool/ReduceWindow")
+	require.InDeltaSlice(t, []float32{2.5}, got.Value().([][][][]float32)[0][0][0], 1e-5)
+	require.InDeltaSlice(t, []float32{25.0}, got.Value().([][][][]float32)[1][0][0], 1e-5)
+}

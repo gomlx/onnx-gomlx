@@ -68,8 +68,8 @@ github.com/gomlx/go-huggingface v0.4.52 h1:uK4bXtDFTcYTiB6c4KjZCbvwr2SFhHabmlN8K
 github.com/gomlx/go-huggingface v0.4.52/go.mod h1:Oul08Q1pIO5+1dplnaDU146zON8S3raEslS7AWYE5eI=
 github.com/gomlx/go-xla v0.4.44 h1:Qod0jpBfb2jLxyDAepG22De4SzPLX+2sObYVam0Ex9c=
 github.com/gomlx/go-xla v0.4.44/go.mod h1:NSZrGOFqqwOcOQPbAN3/jcb463sBcXUtBeoz6j8fwoQ=
-github.com/gomlx/gomlx v0.28.52-0.20261216103753-9a5ee139d2bb h1:f9rmJY67b8RWvib7LN74Gm/7XkSGYStfJOzwYyI3eWE=
-github.com/gomlx/gomlx v0.28.52-0.20261216103753-9a5ee139d2bb/go.mod h1:7ZYsEk3HrdEBLmVAs2G1ZuKeEOTc/MCbu1pWJvX33Bw=
+github.com/gomlx/gomlx v0.28.52-0.20261216112439-607fed800aa7 h1:25waRz1T+DMl5eRM03gK9IlrvWT7hQKHDNohogLZWe8=
+github.com/gomlx/gomlx v0.28.52-0.20261216112439-607fed800aa7/go.mod h1:7ZYsEk3HrdEBLmVAs2G1ZuKeEOTc/MCbu1pWJvX33Bw=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
