@@ -2,6 +2,7 @@
 
 - 2026/12/16:
   - `internal/onnxgomlx/ops`:
+    - Updated `convertGlobalAveragePool` (`pool.go`) to check only spatial axes (`axis >= 2`) for dynamic dimensions instead of the entire tensor shape (`x.Shape().IsDynamic()`), so models with a dynamic batch dimension and static spatial dimensions lower `GlobalAveragePool` via `graph.MeanPool` (`ReduceWindow`) instead of `ReduceAndKeep(..., ReduceMean, ...)`. Added `TestGlobalAveragePoolDynamicBatchUsesMeanPool` in `pool_test.go`.
     - Updated `ONNXGather` (`gather.go`) to use GoMLX's new `graph.GatherAxis` instead of manually transposing `data` to axis 0 and back, and updated `resizeWithCoordinates` (`resize.go`) to call `graph.GatherAxis` directly on pre-clamped non-negative coordinate indices (eliminating redundant `Less`/`Where`/`Add` normalization and full-tensor 4D transposes on `Resize`).
     - Simplified `ConvTranspose` (`conv_transpose.go`) to delegate to GoMLX's new `graph.ConvTranspose` builder instead of manually reversing/transposing weights and computing `ConvGeneral` input-dilation paddings.
 
