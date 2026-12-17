@@ -107,6 +107,7 @@ func convertMatMulNBits(ctx *onnxgomlx.OpContext) *Node {
 	scales2D := Reshape(scalesForQuant, n, blocks)
 	zpNode := matMulNBitsZeroPoint(g, inputs, n, blocks, bits)
 
+	var packedDType dtypes.DType
 	var weightNode *Node
 	if bits == 8 {
 		weightNode = Reshape(packed, n, blocks*block)
@@ -120,26 +121,18 @@ func convertMatMulNBits(ctx *onnxgomlx.OpContext) *Node {
 		} else {
 			subDType = dtypes.Uint2
 		}
-		backend := g.Backend()
-		canSubByteFused := k == blocks*block &&
-			backend != nil &&
-			backend.Capabilities().Operations[compute.OpTypeFusedQuantizedDense] &&
-			backend.Capabilities().Operations[compute.OpTypeBitcast]
-		if canSubByteFused {
-			err := exceptions.TryCatch[error](func() {
-				flatPacked := Reshape(packed, n, blocks*blobBytes)
-				weightNode = Reshape(Bitcast(flatPacked, subDType), n, k)
-			})
-			if err != nil {
-				weightNode = nil
+		vpb := subDType.ValuesPerStorageUnit()
+		if k%vpb == 0 {
+			flatPacked := Reshape(packed, n, blocks*blobBytes)
+			if k != blocks*block {
+				flatPacked = Slice(flatPacked, AxisRange(), AxisRange(0, k/vpb))
 			}
-		}
-		if weightNode == nil {
+			weightNode = flatPacked
+			packedDType = subDType
+		} else {
 			unpacked := unpackNBits(Reshape(packed, n, blocks, blobBytes), bits)
 			weightNode = ConvertDType(Reshape(unpacked, n, blocks*block), dtypes.Uint8)
-			if k != blocks*block {
-				weightNode = Slice(weightNode, AxisRange(), AxisRange(0, k))
-			}
+			weightNode = Slice(weightNode, AxisRange(), AxisRange(0, k))
 		}
 	}
 
@@ -150,11 +143,12 @@ func convertMatMulNBits(ctx *onnxgomlx.OpContext) *Node {
 	quantizedMatmul := ctx.Scope != nil && model.GetParamOr(ctx.Scope, layers.ParamQuantizedMatmul, false)
 	cfg := QuantizedDenseConfig{
 		WeightQuantization: &Quantization{
-			Scheme:    compute.QuantLinear,
-			Scale:     scales2D,
-			ZeroPoint: zpNode,
-			BlockAxis: 1,
-			BlockSize: block,
+			Scheme:      compute.QuantLinear,
+			Scale:       scales2D,
+			ZeroPoint:   zpNode,
+			BlockAxis:   1,
+			BlockSize:   block,
+			PackedDType: packedDType,
 		},
 		WeightLayout:    compute.DenseLayoutOutputsInput,
 		QuantizedMatmul: quantizedMatmul,

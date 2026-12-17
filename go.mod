@@ -5,11 +5,11 @@ go 1.27
 require (
 	github.com/chewxy/math32 v1.11.1
 	github.com/daulet/tokenizers v1.27.0
-	github.com/gomlx/compute v0.1.44
+	github.com/gomlx/compute v0.1.45-0.20261217004445-b297e3b8d86e
 	github.com/gomlx/compute-onnx v0.1.45
 	github.com/gomlx/exceptions v0.0.3
 	github.com/gomlx/go-huggingface v0.4.52
-	github.com/gomlx/gomlx v0.28.52-0.20261216112439-607fed800aa7
+	github.com/gomlx/gomlx v0.28.52-0.20261217005300-759a34f7cd96
 	github.com/janpfeifer/go-benchmarks v0.1.1
 	github.com/janpfeifer/must v0.2.0
 	github.com/parquet-go/parquet-go v0.29.0
