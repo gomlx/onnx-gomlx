@@ -418,6 +418,41 @@ var presets = []presetDef{
 		},
 	},
 	{
+		Name:     "paddleocr-textline-cls",
+		Family:   "tensor",
+		RepoID:   "PaddlePaddle/PP-LCNet_x1_0_textline_ori_onnx",
+		SizeTier: "small",
+		Tags:     []string{"vision", "cnn", "nchw", "fp32", "dynamic", "paddle"},
+		Variants: []presetVariant{
+			{
+				Name:       "default",
+				ONNXFile:   "inference.onnx",
+				Tolerances: NumericTolerances{MaxAbsDiff: 5e-3, MaxMeanAbsDiff: 1e-3, CheckArgmax: true},
+			},
+		},
+		TensorSpec: &TensorSpec{
+			DynamicAxes: map[string][]string{
+				"x": {"batch", "", "", ""},
+			},
+			Cases: []TensorCase{
+				{
+					Name: "batch1",
+					Seed: 301,
+					Inputs: []TensorInputSpec{
+						{Name: "x", DType: "float32", Shape: []int{1, 3, 80, 160}, Dist: "normal", Scale: 1.0},
+					},
+				},
+				{
+					Name: "batch6",
+					Seed: 302,
+					Inputs: []TensorInputSpec{
+						{Name: "x", DType: "float32", Shape: []int{6, 3, 80, 160}, Dist: "normal", Scale: 1.0},
+					},
+				},
+			},
+		},
+	},
+	{
 		Name:     "dino-vits16",
 		Family:   "tensor",
 		RepoID:   "Xenova/dino-vits16",
