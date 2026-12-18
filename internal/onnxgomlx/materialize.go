@@ -84,32 +84,35 @@ func TensorToScalarFloat64(t *tensors.Tensor) float64 {
 	return val
 }
 
-// TensorToInts converts elements of the tensor to a slice of ints.
-func TensorToInts(t *tensors.Tensor) []int {
-	res := make([]int, t.Size())
-	intType := reflect.TypeFor[int]()
+// tensorTo converts the flat elements of the tensor to a slice of the given
+// Go type via reflection.
+func tensorTo[T any](t *tensors.Tensor) []T {
+	res := make([]T, t.Size())
+	typ := reflect.TypeFor[T]()
 	t.ConstFlatData(func(flat any) {
 		valueOf := reflect.ValueOf(flat)
 		for ii := range valueOf.Len() {
 			elemV := valueOf.Index(ii)
-			res[ii] = elemV.Convert(intType).Interface().(int)
+			res[ii] = elemV.Convert(typ).Interface().(T)
 		}
 	})
 	return res
 }
 
+// TensorToInts converts elements of the tensor to a slice of ints.
+func TensorToInts(t *tensors.Tensor) []int {
+	return tensorTo[int](t)
+}
+
+// TensorToInt64s converts elements of the tensor to a slice of int64s, without
+// truncating values that don't fit in int on 32-bit platforms.
+func TensorToInt64s(t *tensors.Tensor) []int64 {
+	return tensorTo[int64](t)
+}
+
 // TensorToFloat64s converts elements of the tensor to a slice of float64s.
 func TensorToFloat64s(t *tensors.Tensor) []float64 {
-	res := make([]float64, t.Size())
-	float64Type := reflect.TypeFor[float64]()
-	t.ConstFlatData(func(flat any) {
-		valueOf := reflect.ValueOf(flat)
-		for ii := range valueOf.Len() {
-			elemV := valueOf.Index(ii)
-			res[ii] = elemV.Convert(float64Type).Interface().(float64)
-		}
-	})
-	return res
+	return tensorTo[float64](t)
 }
 
 // NonConstantDependencies returns the non-constant dependencies (inputs, variables, or context-requiring ops)

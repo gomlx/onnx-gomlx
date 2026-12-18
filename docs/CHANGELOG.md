@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 2026/12/18:
+  - `internal/onnxgomlx/ops`:
+    - Added opset <= 9 attribute-style `Slice` support (`slice.go`): `convertSlice` now selects `convertLegacySlice` when the `ai.onnx` opset version is < 10, reading `starts`/`ends` and the optional `axes` (defaulting to `0..len(starts)-1`) from node attributes with steps fixed at 1 (steps were introduced in opset 10). Fixes models exported by `paddle2onnx` at opset 9 (e.g. PaddleOCR textline orientation classifier models).
+    - Updated `staticSlice` (`slice.go`) to slice static axes with a static `Slice` and hand only the truly dynamic axes to the `runtimeSlice` fallback, preserving static dimensions when a single `Slice` mixes static and dynamic axes (pre-existing, affected both opset <= 9 and >= 10). Added shape assertions for dynamic-tensor slicing in `slice_test.go`.
+    - Changed `staticSlice` starts/ends handling to `[]int64` end-to-end (new `onnxgomlx.GetInt64sAttrOr` and `onnxgomlx.TensorToInt64s` helpers), so open-ended bounds like `math.MaxInt64` are no longer truncated to `-1` on 32-bit platforms.
+
 - 2026/12/17:
   - `internal/onnxgomlx/microsoft`:
     - Implemented `com.microsoft.MatMulBnb4` (`matmul_bnb4.go`, `matmul_bnb4_test.go`) supporting both NF4 (`quant_type=1`) and FP4 (`quant_type=0`): delegates row-aligned NF4 blocks (`K % block_size == 0`) to `nn.QuantizedDense` with `compute.QuantNF4` + `PackedDType: dtypes.Uint4` (swapping high-nibble-first to GoMLX's low-nibble-first order), and handles cross-row flat blocks (`K % block_size != 0`, e.g. `K=96, block_size=64` in `Xenova/convnext-tiny-224:bnb4`) and FP4 via flat-block lookup dequantization + `MatMul`.

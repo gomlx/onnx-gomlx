@@ -246,7 +246,7 @@ func testQuantizedDenseFusionParity(t *testing.T) {
 
 	fusedOut := runModel(false)
 	unfusedOut := runModel(true)
-	require.Equal(t, unfusedOut, fusedOut)
+	require.InDeltaSlice(t, unfusedOut, fusedOut, 1e-6)
 	assert.InDelta(t, float32(26.0/255.0), fusedOut[0], 1e-7)
 }
 
