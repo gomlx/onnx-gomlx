@@ -134,6 +134,7 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	rank := operand.Rank()
 
 	var inputAxes []int
+	axesOmitted := false
 	if len(inputs) > 3 && inputs[3] != nil {
 		axesT, err := m.MaterializeConstantExpression(node.Input[3], convertedOutputs)
 		if err != nil {
@@ -141,6 +142,10 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 		}
 		inputAxes = onnxgomlx.TensorToInts(axesT)
 	} else {
+		axesOmitted = true
+		// Per the ONNX spec axes defaults to 0..len(starts)-1, but len(starts)
+		// is only known once the starts input is materialized below; rank axes
+		// are a placeholder for the paths that run before that.
 		inputAxes = make([]int, rank)
 		for i := range rank {
 			inputAxes[i] = i
@@ -173,57 +178,33 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	}
 
 	operandT, _ := m.MaterializeConstantExpression(node.Input[0], convertedOutputs)
-	dynSource, dynAxis, ok := findDynamicDimensionSource(m, node.Input[2], convertedOutputs)
-	if ok {
-		if isIotaTensor(operandT, sliceAxis) {
-			specs := make([]DimensionSpec, rank)
-			for d := range rank {
-				if d == sliceAxis {
-					specs[d] = DimensionSpecFor(dynSource, dynAxis)
-				} else {
-					specs[d] = StaticDim(operand.Shape().Dim(d))
-				}
-			}
-			res := DynamicIota(operand.Graph(), operand.DType(), sliceAxis, specs...)
-			if startsT, err := m.MaterializeConstantExpression(node.Input[1], convertedOutputs); err == nil {
-				starts := onnxgomlx.TensorToInt64s(startsT)
-				if len(starts) > 0 && starts[0] != 0 {
-					res = AddScalar(res, starts[0])
-				}
-			}
-			if len(inputSteps) > 0 && inputSteps[0] != 1 {
-				res = MulScalar(res, inputSteps[0])
-			}
-			return res
+	_, _, ok := findDynamicDimensionSource(m, node.Input[2], convertedOutputs)
+
+	// Parameters of the DynamicIota fast paths below: output[k] = start + k*step.
+	fastStart := int64(0)
+	if startsT, err := m.MaterializeConstantExpression(node.Input[1], convertedOutputs); err == nil {
+		if starts := onnxgomlx.TensorToInt64s(startsT); len(starts) > 0 {
+			fastStart = starts[0]
 		}
+	}
+	fastStep := 1
+	if len(inputSteps) > 0 {
+		fastStep = inputSteps[0]
 	}
 
 	endsT, errEnds := m.MaterializeConstantExpression(node.Input[2], convertedOutputs)
 	if errEnds != nil && convertedOutputs[node.Input[2]] != nil {
 		if isIotaTensor(operandT, sliceAxis) {
-			endNode := convertedOutputs[node.Input[2]]
-			endScalar := Reshape(ConvertDType(endNode, dtypes.Int32))
-			specs := make([]DimensionSpec, rank)
-			for d := range rank {
-				if d == sliceAxis {
-					specs[d] = DynamicDim(endScalar)
-				} else {
-					specs[d] = StaticDim(operand.Shape().Dim(d))
-				}
-			}
-			res := DynamicIota(operand.Graph(), operand.DType(), sliceAxis, specs...)
-			if startsT, err := m.MaterializeConstantExpression(node.Input[1], convertedOutputs); err == nil {
-				starts := onnxgomlx.TensorToInt64s(startsT)
-				if len(starts) > 0 && starts[0] != 0 {
-					res = AddScalar(res, starts[0])
-				}
-			}
-			if len(inputSteps) > 0 && inputSteps[0] != 1 {
-				res = MulScalar(res, inputSteps[0])
-			}
-			return res
+			return iotaFastPath(operand, sliceAxis, convertedOutputs[node.Input[2]], fastStart, fastStep)
 		}
 		return runtimeSlice(operand, inputs[1], inputs[2], stepsNode, inputAxes, inputSteps)
+	}
+
+	if ok && isIotaTensor(operandT, sliceAxis) && convertedOutputs[node.Input[2]] != nil {
+		// ends is dynamically derived from the shape of a dynamic input (as
+		// found by findDynamicDimensionSource): slice the constant iota operand
+		// with the runtime ends value.
+		return iotaFastPath(operand, sliceAxis, convertedOutputs[node.Input[2]], fastStart, fastStep)
 	}
 
 	startsT, err := m.MaterializeConstantExpression(node.Input[1], convertedOutputs)
@@ -232,6 +213,12 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	}
 	inputStarts := onnxgomlx.TensorToInt64s(startsT)
 	inputEnds := onnxgomlx.TensorToInt64s(endsT)
+	if axesOmitted {
+		inputAxes = make([]int, len(inputStarts))
+		for i := range inputAxes {
+			inputAxes[i] = i
+		}
+	}
 
 	return staticSlice(operand, inputStarts, inputEnds, inputAxes, inputSteps, node)
 }
@@ -304,8 +291,6 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 	// runtimeIdxs holds indices into inputAxes whose axis is dynamic and needs
 	// a runtime slice; the remaining (static) axes are sliced statically below.
 	var runtimeIdxs []int
-	var runtimeStarts, runtimeEnds []int64
-	var runtimeSteps []int
 
 	for i := range normalizedAxes {
 		axis := normalizedAxes[i]
@@ -320,9 +305,6 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 				continue
 			}
 			runtimeIdxs = append(runtimeIdxs, i)
-			runtimeStarts = append(runtimeStarts, start)
-			runtimeEnds = append(runtimeEnds, end)
-			runtimeSteps = append(runtimeSteps, step)
 			continue
 		}
 		if step == 0 {
@@ -349,47 +331,6 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 		effectiveStarts[axis] = int(start)
 		effectiveEnds[axis] = int(end)
 		effectiveSteps[axis] = step
-	}
-
-	emptySlice := false
-	outputDims := make([]int, rank)
-	for i := range rank {
-		if operand.Shape().Dim(i) < 0 && effectiveStarts[i] == 0 && effectiveEnds[i] == -1 {
-			outputDims[i] = -1
-			continue
-		}
-		start := effectiveStarts[i]
-		end := effectiveEnds[i]
-		step := effectiveSteps[i]
-		if step > 0 {
-			if start >= end {
-				emptySlice = true
-				outputDims[i] = 0
-			} else {
-				outputDims[i] = (end - start + step - 1) / step
-			}
-		} else {
-			if start <= end {
-				emptySlice = true
-				outputDims[i] = 0
-			} else {
-				outputDims[i] = (start - end + (-step) - 1) / (-step)
-			}
-		}
-	}
-	if emptySlice && len(runtimeIdxs) == 0 {
-		if operand.Shape().IsDynamic() {
-			outSpecs := make([]DimensionSpec, rank)
-			for i, d := range outputDims {
-				if d < 0 {
-					outSpecs[i] = DimensionSpecFor(operand, i)
-				} else {
-					outSpecs[i] = StaticDim(d)
-				}
-			}
-			return DynamicBroadcastInDim(ScalarZero(operand.Graph(), operand.DType()), nil, outSpecs...)
-		}
-		return Zeros(operand.Graph(), shapes.Make(operand.DType(), outputDims...))
 	}
 
 	var reversedAxes []int
@@ -432,16 +373,64 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 		if needsSlice {
 			operand = Slice(operand, specs...)
 		}
-		// Synthesize int64 constants for just the dynamic-axes subset:
-		// runtimeSlice indexes starts/ends by position in axes, so the values
-		// must be subset and reordered to match runtimeAxes.
-		subsetStarts := Const(operand.Graph(), runtimeStarts)
-		subsetEnds := Const(operand.Graph(), runtimeEnds)
+		// Subset and reorder the dynamic axes' values to match runtimeSlice's
+		// positional indexing of starts/ends/steps by the runtimeAxes order,
+		// and synthesize int64 constants for them.
 		runtimeAxes := make([]int, len(runtimeIdxs))
+		runtimeStarts := make([]int64, len(runtimeIdxs))
+		runtimeEnds := make([]int64, len(runtimeIdxs))
+		runtimeSteps := make([]int, len(runtimeIdxs))
 		for j, i := range runtimeIdxs {
 			runtimeAxes[j] = normalizedAxes[i]
+			runtimeStarts[j] = inputStarts[i]
+			runtimeEnds[j] = inputEnds[i]
+			runtimeSteps[j] = inputSteps[i]
 		}
-		return runtimeSlice(operand, subsetStarts, subsetEnds, nil, runtimeAxes, runtimeSteps)
+		return runtimeSlice(operand, Const(operand.Graph(), runtimeStarts), Const(operand.Graph(), runtimeEnds), nil, runtimeAxes, runtimeSteps)
+	}
+
+	// Pure static path: detect empty slices from the effective per-axis values.
+	// The sign-aware formulas below are equivalent before or after the
+	// negative-step reversal above.
+	emptySlice := false
+	outputDims := make([]int, rank)
+	for i := range rank {
+		if operand.Shape().Dim(i) < 0 && effectiveStarts[i] == 0 && effectiveEnds[i] == -1 {
+			outputDims[i] = -1
+			continue
+		}
+		start := effectiveStarts[i]
+		end := effectiveEnds[i]
+		step := effectiveSteps[i]
+		if step > 0 {
+			if start >= end {
+				emptySlice = true
+				outputDims[i] = 0
+			} else {
+				outputDims[i] = (end - start + step - 1) / step
+			}
+		} else {
+			if start <= end {
+				emptySlice = true
+				outputDims[i] = 0
+			} else {
+				outputDims[i] = (start - end + (-step) - 1) / (-step)
+			}
+		}
+	}
+	if emptySlice {
+		if operand.Shape().IsDynamic() {
+			outSpecs := make([]DimensionSpec, rank)
+			for i, d := range outputDims {
+				if d < 0 {
+					outSpecs[i] = DimensionSpecFor(operand, i)
+				} else {
+					outSpecs[i] = StaticDim(d)
+				}
+			}
+			return DynamicBroadcastInDim(ScalarZero(operand.Graph(), operand.DType()), nil, outSpecs...)
+		}
+		return Zeros(operand.Graph(), shapes.Make(operand.DType(), outputDims...))
 	}
 
 	specs := make([]SliceAxisSpec, rank)
@@ -454,6 +443,37 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 	}
 
 	return Slice(operand, specs...)
+}
+
+// iotaFastPath returns the output of slicing a constant iota operand along
+// sliceAxis with a dynamically sized end: output[k] = start + k*step for
+// k in [0, ceil((end-start)/step)). The length is computed with graph ops
+// (end is a dynamic node), clamped at zero for empty slices.
+func iotaFastPath(operand *Node, sliceAxis int, endNode *Node, start int64, step int) *Node {
+	g := operand.Graph()
+	length := Sub(endNode, Scalar(endNode.Graph(), endNode.DType(), start))
+	if step != 1 {
+		length = Div(AddScalar(length, int64(step-1)), Scalar(length.Graph(), length.DType(), step))
+	}
+	length = Max(length, ScalarZero(length.Graph(), length.DType()))
+	endSpec := DynamicDim(Reshape(ConvertDType(length, dtypes.Int32)))
+	rank := operand.Rank()
+	specs := make([]DimensionSpec, rank)
+	for d := range rank {
+		if d == sliceAxis {
+			specs[d] = endSpec
+		} else {
+			specs[d] = DimensionSpecFor(operand, d)
+		}
+	}
+	res := DynamicIota(g, operand.DType(), sliceAxis, specs...)
+	if step != 1 {
+		res = MulScalar(res, step)
+	}
+	if start != 0 {
+		res = AddScalar(res, start)
+	}
+	return res
 }
 
 func runtimeSlice(operand, starts, ends, stepsNode *Node, axes, steps []int) *Node {

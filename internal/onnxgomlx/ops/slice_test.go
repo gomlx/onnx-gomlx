@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gomlx/compute-onnx/support/protos"
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/gobackend"
 	"github.com/gomlx/compute/shapes"
 	. "github.com/gomlx/gomlx/core/graph"
@@ -253,6 +254,101 @@ func TestSliceLegacyAttributesDynamicDim(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSliceOmittedAxesDefaultsToLenStarts(t *testing.T) {
+	// ONNX spec: when the axes input is omitted it defaults to 0..len(starts)-1,
+	// not 0..rank-1 — a rank-3 input with a single starts value slices only axis 0.
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+	exec := MustNewExec(backend, func(x *Node) *Node {
+		g := x.Graph()
+		converted := map[string]*Node{
+			"x":      x,
+			"starts": Const(g, []int64{1}),
+			"ends":   Const(g, []int64{3}),
+		}
+		m := &onnxgomlx.Model{InputsNameSet: sets.Make[string]()}
+		m.InputsNameSet.Insert("x")
+		node := &protos.NodeProto{Input: []string{"x", "starts", "ends"}}
+		return convertSlice(&onnxgomlx.OpContext{
+			Model:            m,
+			ConvertedOutputs: converted,
+			Node:             node,
+			Inputs:           []*Node{x, converted["starts"], converted["ends"]},
+		})
+	})
+	defer exec.Finalize()
+	got := exec.MustExec1([][][]float32{
+		{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}},
+		{{10, 11, 12}, {13, 14, 15}, {16, 17, 18}},
+	})
+	defer got.FinalizeAll()
+	// ends=3 clamps to dim=2, so axis 0 slices to [1, 2): the second batch only.
+	require.Equal(t, [][][]float32{
+		{{10, 11, 12}, {13, 14, 15}, {16, 17, 18}},
+	}, got.Value())
+}
+
+func TestSliceDynamicIotaFastPath(t *testing.T) {
+	// The DynamicIota fast paths apply when the operand is a constant iota and
+	// ends is dynamic. ONNX semantics: output[k] = starts[0] + k*steps[0] for
+	// k in [0, ceil((ends-starts)/steps)), for both fast paths.
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+	runCase := func(t *testing.T, firstPath bool, starts, steps []int64, srcSize int, wantDims []int, want []int32) {
+		var gotDims []int
+		exec := MustNewExec(backend, func(src *Node) *Node {
+			g := src.Graph()
+			converted := map[string]*Node{
+				// int operand: the fast paths only apply to constant iota
+				// integers (e.g. Shape/Range outputs).
+				"x":      Const(g, []int32{0, 1, 2, 3, 4}),
+				"starts": Const(g, starts),
+				"steps":  Const(g, steps),
+				"axes":   Const(g, []int64{0}),
+				"src":    src,
+				"idx":    Const(g, []int64{0}),
+				"ends":   Reshape(ConvertDType(DimensionSize(src, 0), dtypes.Int64)),
+			}
+			m := &onnxgomlx.Model{
+				InputsNameSet:    sets.Make[string](),
+				NodeOutputToNode: map[string]*protos.NodeProto{},
+			}
+			m.InputsNameSet.Insert("src")
+			if firstPath {
+				// Shape(src) → Gather(idx=0) → ends, so findDynamicDimensionSource
+				// resolves the ends output to src's axis 0.
+				m.NodeOutputToNode["ends"] = &protos.NodeProto{OpType: "Gather", Input: []string{"shape_of_src", "idx"}}
+				m.NodeOutputToNode["shape_of_src"] = &protos.NodeProto{OpType: "Shape", Input: []string{"src"}}
+			}
+			node := &protos.NodeProto{Input: []string{"x", "starts", "ends", "axes", "steps"}}
+			res := convertSlice(&onnxgomlx.OpContext{
+				Model:            m,
+				ConvertedOutputs: converted,
+				Node:             node,
+				Inputs:           []*Node{converted["x"], converted["starts"], converted["ends"], converted["axes"], converted["steps"]},
+			})
+			gotDims = res.Shape().Dimensions
+			return res
+		}).WithDynamicAxes([]string{"src"})
+		defer exec.Finalize()
+		got := exec.MustExec1(make([]int64, srcSize))
+		defer got.FinalizeAll()
+		require.Equal(t, want, got.Value())
+		require.Equal(t, wantDims, gotDims)
+	}
+	t.Run("starts and steps give start + k*step", func(t *testing.T) {
+		runCase(t, false, []int64{1}, []int64{2}, 6, []int{-1}, []int32{1, 3, 5})
+	})
+	t.Run("length clamped by ends minus starts", func(t *testing.T) {
+		runCase(t, false, []int64{2}, []int64{1}, 6, []int{-1}, []int32{2, 3, 4, 5})
+	})
+	t.Run("Shape+Gather fast path gives start + k*step", func(t *testing.T) {
+		runCase(t, true, []int64{1}, []int64{2}, 6, []int{-1}, []int32{1, 3, 5})
+	})
 }
 
 func TestSliceEmptyReverse(t *testing.T) {
