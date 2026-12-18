@@ -83,6 +83,94 @@ func TestSliceOptionalPlaceholders(t *testing.T) {
 	}
 }
 
+func TestSliceLegacyAttributes(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+	tests := []struct {
+		name  string
+		attrs []*protos.AttributeProto
+		want  [][]float32
+	}{
+		{
+			name: "explicit axes",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 0, 1), intsAttr("ends", 2, 3), intsAttr("axes", 0, 1),
+			},
+			want: [][]float32{{1, 2}, {4, 5}},
+		},
+		{
+			name: "omitted axes default to leading axes",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 0, 1), intsAttr("ends", 2, 3),
+			},
+			want: [][]float32{{1, 2}, {4, 5}},
+		},
+		{
+			name: "negative indices and clamping",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", -1, -2), intsAttr("ends", 100, -1), intsAttr("axes", 0, 1),
+			},
+			want: [][]float32{{4}},
+		},
+		{
+			name: "negative axis",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 1), intsAttr("ends", 3), intsAttr("axes", -1),
+			},
+			want: [][]float32{{1, 2}, {4, 5}},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			exec := MustNewExec(backend, func(x *Node) *Node {
+				node := &protos.NodeProto{OpType: "Slice", Input: []string{"x"}, Output: []string{"y"}, Attribute: test.attrs}
+				m := &onnxgomlx.Model{
+					Proto:         protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: 9}}},
+					InputsNameSet: sets.Make[string](),
+				}
+				m.InputsNameSet.Insert("x")
+				return convertSlice(&onnxgomlx.OpContext{
+					Model:            m,
+					ConvertedOutputs: map[string]*Node{"x": x},
+					Node:             node,
+					Inputs:           []*Node{x},
+				})
+			})
+			defer exec.Finalize()
+			got := exec.MustExec1([][]float32{{0, 1, 2}, {3, 4, 5}})
+			defer got.FinalizeAll()
+			require.Equal(t, test.want, got.Value())
+		})
+	}
+}
+
+func TestSliceLegacyAttributesDynamicDim(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+	exec := MustNewExec(backend, func(x *Node) *Node {
+		node := &protos.NodeProto{OpType: "Slice", Input: []string{"x"}, Output: []string{"y"}, Attribute: []*protos.AttributeProto{
+			intsAttr("starts", 1), intsAttr("ends", 3), intsAttr("axes", 0),
+		}}
+		m := &onnxgomlx.Model{
+			Proto:         protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: 9}}},
+			InputsNameSet: sets.Make[string](),
+		}
+		m.InputsNameSet.Insert("x")
+		return convertSlice(&onnxgomlx.OpContext{
+			Model:            m,
+			ConvertedOutputs: map[string]*Node{"x": x},
+			Node:             node,
+			Inputs:           []*Node{x},
+		})
+	}).WithDynamicAxes([]string{"rows", ""})
+	defer exec.Finalize()
+	got := exec.MustExec1([][]float32{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}})
+	defer got.FinalizeAll()
+	require.Equal(t, [][]float32{{3, 4, 5}, {6, 7, 8}}, got.Value())
+}
+
 func TestSliceEmptyReverse(t *testing.T) {
 	backend, err := gobackend.New("")
 	require.NoError(t, err)

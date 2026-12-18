@@ -5,6 +5,7 @@ package ops
 import (
 	"math"
 
+	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/exceptions"
@@ -122,6 +123,9 @@ func findDynamicDimensionSource(m *onnxgomlx.Model, outputName string, converted
 // https://onnx.ai/onnx/operators/onnx__Slice.html
 func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	m, convertedOutputs, node, inputs := ctx.Model, ctx.ConvertedOutputs, ctx.Node, ctx.Inputs
+	if m.GetOpsetVersion(10) < 10 {
+		return convertLegacySlice(ctx)
+	}
 	if len(inputs) < 3 {
 		exceptions.Panicf("Slice requires at least 3 inputs, got %d in node %s", len(inputs), onnxgomlx.NodeToString(node))
 	}
@@ -229,6 +233,48 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	inputStarts := onnxgomlx.TensorToInts(startsT)
 	inputEnds := onnxgomlx.TensorToInts(endsT)
 
+	return staticSlice(operand, inputStarts, inputEnds, inputAxes, inputSteps, inputs[1], inputs[2], stepsNode, node)
+}
+
+// convertLegacySlice converts an opset <= 9 attribute-style Slice node: the
+// node's only input is the data tensor, while starts/ends (and optional axes)
+// are node attributes. The steps input/attribute was introduced in opset 10,
+// so slices here always advance by 1.
+func convertLegacySlice(ctx *onnxgomlx.OpContext) *Node {
+	node, inputs := ctx.Node, ctx.Inputs
+	if len(inputs) < 1 || inputs[0] == nil {
+		exceptions.Panicf("Slice requires at least 1 input, got %d in node %s", len(inputs), onnxgomlx.NodeToString(node))
+	}
+	starts := onnxgomlx.GetIntsAttrOr(node, "starts", nil)
+	ends := onnxgomlx.GetIntsAttrOr(node, "ends", nil)
+	if starts == nil || ends == nil {
+		exceptions.Panicf("Slice (opset <= 9) requires 'starts' and 'ends' attributes when it has fewer than 3 inputs in node %s", onnxgomlx.NodeToString(node))
+	}
+	axes := onnxgomlx.GetIntsAttrOr(node, "axes", nil)
+	if len(axes) == 0 {
+		axes = make([]int, len(starts))
+		for i := range axes {
+			axes[i] = i
+		}
+	}
+	if len(ends) != len(starts) || len(axes) != len(starts) {
+		exceptions.Panicf("Slice: starts, ends and axes must have the same length, got %d, %d and %d in node %s",
+			len(starts), len(ends), len(axes), onnxgomlx.NodeToString(node))
+	}
+	steps := make([]int, len(starts))
+	for i := range steps {
+		steps[i] = 1
+	}
+	return staticSlice(inputs[0], starts, ends, axes, steps, nil, nil, nil, node)
+}
+
+// staticSlice applies a Slice whose starts/ends/axes/steps are known as Go
+// values. Steps come from the static slice unless stepsNode is set for a
+// runtime (non-constant) steps value. startsNode and endsNode are the graph
+// inputs used by the runtime fallback for dynamic dimensions; legacy
+// attribute-style callers pass nil and constants are synthesized if needed.
+func staticSlice(operand *Node, inputStarts, inputEnds, inputAxes, inputSteps []int, startsNode, endsNode, stepsNode *Node, node *protos.NodeProto) *Node {
+	rank := operand.Rank()
 	effectiveStarts := make([]int, rank)
 	effectiveEnds := make([]int, rank)
 	effectiveSteps := make([]int, rank)
@@ -265,7 +311,13 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 				effectiveStarts[axis], effectiveEnds[axis], effectiveSteps[axis] = 0, -1, 1
 				continue
 			}
-			return runtimeSlice(operand, inputs[1], inputs[2], stepsNode, inputAxes, inputSteps)
+			if startsNode == nil {
+				// ONNX Slice starts/ends are int64 tensors; ConstAsDType keeps the
+				// dtype platform-independent (Const on []int would be Int32 on 32-bit).
+				startsNode = ConstAsDType(operand.Graph(), dtypes.Int64, inputStarts)
+				endsNode = ConstAsDType(operand.Graph(), dtypes.Int64, inputEnds)
+			}
+			return runtimeSlice(operand, startsNode, endsNode, stepsNode, inputAxes, inputSteps)
 		}
 		if step == 0 {
 			panic(errors.Errorf("step cannot be 0 for axis %d in node %s", axis, onnxgomlx.NodeToString(node)))
