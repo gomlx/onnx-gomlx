@@ -167,8 +167,8 @@ func TestSliceLegacyAttributesDynamicDim(t *testing.T) {
 	require.NoError(t, err)
 	defer backend.Finalize()
 	tests := []struct {
-		name             string
-		attrs            []*protos.AttributeProto
+		name          string
+		attrs         []*protos.AttributeProto
 		input         [][]float32
 		want          [][]float32
 		wantDims      []int
@@ -202,6 +202,19 @@ func TestSliceLegacyAttributesDynamicDim(t *testing.T) {
 			input:         [][]float32{{0, 1, 2, 3, 4, 5}, {6, 7, 8, 9, 10, 11}, {12, 13, 14, 15, 16, 17}},
 			want:          [][]float32{{8, 9, 10}, {14, 15, 16}},
 			wantDims:      []int{-1, 3},
+			wantAxisNames: []string{"#", ""},
+		},
+		{
+			name: "empty static slice keeps sliced dynamic axis size",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 1, 4), intsAttr("ends", 3, 2), intsAttr("axes", 0, 1),
+			},
+			input: [][]float32{
+				{0, 1, 2, 3, 4, 5}, {6, 7, 8, 9, 10, 11}, {12, 13, 14, 15, 16, 17},
+				{18, 19, 20, 21, 22, 23}, {24, 25, 26, 27, 28, 29},
+			},
+			want:          [][]float32{{}, {}},
+			wantDims:      []int{-1, 0},
 			wantAxisNames: []string{"#", ""},
 		},
 	}

@@ -233,7 +233,7 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	inputStarts := onnxgomlx.TensorToInt64s(startsT)
 	inputEnds := onnxgomlx.TensorToInt64s(endsT)
 
-	return staticSlice(operand, inputStarts, inputEnds, inputAxes, inputSteps, inputs[1], inputs[2], stepsNode, node)
+	return staticSlice(operand, inputStarts, inputEnds, inputAxes, inputSteps, node)
 }
 
 // convertLegacySlice converts an opset <= 9 attribute-style Slice node: the
@@ -268,17 +268,14 @@ func convertLegacySlice(ctx *onnxgomlx.OpContext) *Node {
 	for i := range steps {
 		steps[i] = 1
 	}
-	return staticSlice(inputs[0], starts, ends, axes, steps, nil, nil, nil, node)
+	return staticSlice(inputs[0], starts, ends, axes, steps, node)
 }
 
 // staticSlice applies a Slice whose starts/ends/axes/steps are known as Go
 // values. Starts/ends are int64 so open-ended bounds like math.MaxInt64
-// survive untruncated on 32-bit platforms. Steps come from the static slice
-// unless stepsNode is set for a runtime (non-constant) steps value.
-// startsNode and endsNode are the graph inputs used by the runtime fallback
-// for dynamic dimensions; legacy attribute-style callers pass nil and
-// constants are synthesized if needed.
-func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, inputSteps []int, startsNode, endsNode, stepsNode *Node, node *protos.NodeProto) *Node {
+// survive untruncated on 32-bit platforms. Dynamic axes are sliced at runtime
+// with synthesized int64 constants for their starts/ends subset.
+func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, inputSteps []int, node *protos.NodeProto) *Node {
 	rank := operand.Rank()
 	effectiveStarts := make([]int, rank)
 	effectiveEnds := make([]int, rank)
@@ -380,7 +377,7 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 			}
 		}
 	}
-	if emptySlice {
+	if emptySlice && len(runtimeIdxs) == 0 {
 		if operand.Shape().IsDynamic() {
 			outSpecs := make([]DimensionSpec, rank)
 			for i, d := range outputDims {
@@ -420,6 +417,13 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 				specs[i] = AxisRange()
 				continue
 			}
+			if effectiveStarts[i] >= effectiveEnds[i] {
+				// Empty slice: AxisRange requires start <= end, so use an
+				// explicitly empty range.
+				specs[i] = AxisRange(0, 0)
+				needsSlice = true
+				continue
+			}
 			if effectiveStarts[i] != 0 || effectiveEnds[i] != operand.Shape().Dim(i) || effectiveSteps[i] != 1 {
 				needsSlice = true
 			}
@@ -428,18 +432,16 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 		if needsSlice {
 			operand = Slice(operand, specs...)
 		}
-		// Synthesize constants for just the dynamic-axes subset: runtimeSlice
-		// indexes starts/ends by position in axes, so passing the full nodes
-		// would misalign. Their values are known constants (inputStarts/inputEnds
-		// were materialized from them). ConstAsDType keeps the dtype
-		// platform-independent (Const on []int would be Int32 on 32-bit).
-		startsNode = ConstAsDType(operand.Graph(), dtypes.Int64, runtimeStarts)
-		endsNode = ConstAsDType(operand.Graph(), dtypes.Int64, runtimeEnds)
+		// Synthesize int64 constants for just the dynamic-axes subset:
+		// runtimeSlice indexes starts/ends by position in axes, so the values
+		// must be subset and reordered to match runtimeAxes.
+		subsetStarts := Const(operand.Graph(), runtimeStarts)
+		subsetEnds := Const(operand.Graph(), runtimeEnds)
 		runtimeAxes := make([]int, len(runtimeIdxs))
 		for j, i := range runtimeIdxs {
 			runtimeAxes[j] = normalizedAxes[i]
 		}
-		return runtimeSlice(operand, startsNode, endsNode, stepsNode, runtimeAxes, runtimeSteps)
+		return runtimeSlice(operand, subsetStarts, subsetEnds, nil, runtimeAxes, runtimeSteps)
 	}
 
 	specs := make([]SliceAxisSpec, rank)
