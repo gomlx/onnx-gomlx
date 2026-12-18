@@ -134,7 +134,6 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	rank := operand.Rank()
 
 	var inputAxes []int
-	axesOmitted := false
 	if len(inputs) > 3 && inputs[3] != nil {
 		axesT, err := m.MaterializeConstantExpression(node.Input[3], convertedOutputs)
 		if err != nil {
@@ -142,12 +141,13 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 		}
 		inputAxes = onnxgomlx.TensorToInts(axesT)
 	} else {
-		axesOmitted = true
-		// Per the ONNX spec axes defaults to 0..len(starts)-1, but len(starts)
-		// is only known once the starts input is materialized below; rank axes
-		// are a placeholder for the paths that run before that.
-		inputAxes = make([]int, rank)
-		for i := range rank {
+		// Per the ONNX spec, omitted axes defaults to [0, 1, ..., len(starts)-1].
+		numAxes := rank
+		if inputs[1] != nil && inputs[1].Rank() == 1 && inputs[1].Shape().Dim(0) >= 0 {
+			numAxes = inputs[1].Shape().Dim(0)
+		}
+		inputAxes = make([]int, numAxes)
+		for i := range numAxes {
 			inputAxes[i] = i
 		}
 	}
@@ -169,56 +169,29 @@ func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 		return runtimeSlice(operand, inputs[1], inputs[2], stepsNode, inputAxes, nil)
 	}
 
-	sliceAxis := 0
-	if len(inputAxes) > 0 {
-		sliceAxis = inputAxes[0]
-		if sliceAxis < 0 {
-			sliceAxis += rank
-		}
-	}
-
-	operandT, _ := m.MaterializeConstantExpression(node.Input[0], convertedOutputs)
-	_, _, ok := findDynamicDimensionSource(m, node.Input[2], convertedOutputs)
-
-	// Parameters of the DynamicIota fast paths below: output[k] = start + k*step.
-	fastStart := int64(0)
-	if startsT, err := m.MaterializeConstantExpression(node.Input[1], convertedOutputs); err == nil {
-		if starts := onnxgomlx.TensorToInt64s(startsT); len(starts) > 0 {
-			fastStart = starts[0]
-		}
-	}
-	fastStep := 1
-	if len(inputSteps) > 0 {
-		fastStep = inputSteps[0]
-	}
-
+	startsT, errStarts := m.MaterializeConstantExpression(node.Input[1], convertedOutputs)
 	endsT, errEnds := m.MaterializeConstantExpression(node.Input[2], convertedOutputs)
-	if errEnds != nil && convertedOutputs[node.Input[2]] != nil {
-		if isIotaTensor(operandT, sliceAxis) {
-			return iotaFastPath(operand, sliceAxis, convertedOutputs[node.Input[2]], fastStart, fastStep)
+	if errEnds != nil {
+		if convertedOutputs[node.Input[2]] != nil && len(inputAxes) == 1 && len(inputSteps) == 1 && inputSteps[0] > 0 && errStarts == nil {
+			sliceAxis := inputAxes[0]
+			if sliceAxis < 0 {
+				sliceAxis += rank
+			}
+			operandT, _ := m.MaterializeConstantExpression(node.Input[0], convertedOutputs)
+			if isIotaTensor(operandT, sliceAxis) {
+				starts := onnxgomlx.TensorToInt64s(startsT)
+				if len(starts) == 1 {
+					return iotaFastPath(m, node.Input[2], convertedOutputs, operand, sliceAxis, starts[0], inputSteps[0])
+				}
+			}
 		}
 		return runtimeSlice(operand, inputs[1], inputs[2], stepsNode, inputAxes, inputSteps)
 	}
-
-	if ok && isIotaTensor(operandT, sliceAxis) && convertedOutputs[node.Input[2]] != nil {
-		// ends is dynamically derived from the shape of a dynamic input (as
-		// found by findDynamicDimensionSource): slice the constant iota operand
-		// with the runtime ends value.
-		return iotaFastPath(operand, sliceAxis, convertedOutputs[node.Input[2]], fastStart, fastStep)
-	}
-
-	startsT, err := m.MaterializeConstantExpression(node.Input[1], convertedOutputs)
-	if err != nil {
+	if errStarts != nil {
 		return runtimeSlice(operand, inputs[1], inputs[2], stepsNode, inputAxes, inputSteps)
 	}
 	inputStarts := onnxgomlx.TensorToInt64s(startsT)
 	inputEnds := onnxgomlx.TensorToInt64s(endsT)
-	if axesOmitted {
-		inputAxes = make([]int, len(inputStarts))
-		for i := range inputAxes {
-			inputAxes[i] = i
-		}
-	}
 
 	return staticSlice(operand, inputStarts, inputEnds, inputAxes, inputSteps, node)
 }
@@ -446,17 +419,42 @@ func staticSlice(operand *Node, inputStarts, inputEnds []int64, inputAxes, input
 }
 
 // iotaFastPath returns the output of slicing a constant iota operand along
-// sliceAxis with a dynamically sized end: output[k] = start + k*step for
-// k in [0, ceil((end-start)/step)). The length is computed with graph ops
-// (end is a dynamic node), clamped at zero for empty slices.
-func iotaFastPath(operand *Node, sliceAxis int, endNode *Node, start int64, step int) *Node {
+// sliceAxis with a constant start, positive step, and dynamically sized end:
+// output[k] = start + k*step for k in [0, ceil(max(end-start, 0)/step)).
+// When start == 0, step == 1, and end comes directly from Shape(src)->Gather,
+// it preserves src's named dynamic axis via DimensionSpecFor. Otherwise it
+// normalizes/clamps end against operand.Shape().Dim(sliceAxis) per ONNX rules.
+func iotaFastPath(m *onnxgomlx.Model, endInputName string, convertedOutputs map[string]*Node, operand *Node, sliceAxis int, start int64, step int) *Node {
 	g := operand.Graph()
-	length := Sub(endNode, Scalar(endNode.Graph(), endNode.DType(), start))
-	if step != 1 {
-		length = Div(AddScalar(length, int64(step-1)), Scalar(length.Graph(), length.DType(), step))
+	dimSize := int64(operand.Shape().Dim(sliceAxis))
+	if start < 0 {
+		start += dimSize
 	}
-	length = Max(length, ScalarZero(length.Graph(), length.DType()))
-	endSpec := DynamicDim(Reshape(ConvertDType(length, dtypes.Int32)))
+	start = max(int64(0), min(start, dimSize))
+
+	var endSpec DimensionSpec
+	haveEndSpec := false
+	if start == 0 && step == 1 {
+		if dynSource, dynAxis, ok := findDynamicDimensionSource(m, endInputName, convertedOutputs); ok {
+			endSpec = DimensionSpecFor(dynSource, dynAxis)
+			haveEndSpec = true
+		}
+	}
+	if !haveEndSpec {
+		dt := g.DynamicDimDType()
+		endNode := convertedOutputs[endInputName]
+		end := ConvertDType(Reshape(endNode), dt)
+		zero := ScalarZero(g, dt)
+		sizeNode := Scalar(g, dt, dimSize)
+		end = Where(LessThan(end, zero), Add(end, sizeNode), end)
+		end = Min(Max(end, zero), sizeNode)
+		length := Max(Sub(end, Scalar(g, dt, start)), zero)
+		if step != 1 {
+			length = Div(AddScalar(length, step-1), Scalar(g, dt, step))
+		}
+		endSpec = DynamicDim(length)
+	}
+
 	rank := operand.Rank()
 	specs := make([]DimensionSpec, rank)
 	for d := range rank {

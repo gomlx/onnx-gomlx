@@ -258,53 +258,85 @@ func TestSliceLegacyAttributesDynamicDim(t *testing.T) {
 
 func TestSliceOmittedAxesDefaultsToLenStarts(t *testing.T) {
 	// ONNX spec: when the axes input is omitted it defaults to 0..len(starts)-1,
-	// not 0..rank-1 — a rank-3 input with a single starts value slices only axis 0.
+	// not 0..rank-1 — a rank-3 input with a single starts value slices only axis 0,
+	// on both the static and runtime paths.
 	backend, err := gobackend.New("")
 	require.NoError(t, err)
 	defer backend.Finalize()
-	exec := MustNewExec(backend, func(x *Node) *Node {
-		g := x.Graph()
-		converted := map[string]*Node{
-			"x":      x,
-			"starts": Const(g, []int64{1}),
-			"ends":   Const(g, []int64{3}),
-		}
-		m := &onnxgomlx.Model{InputsNameSet: sets.Make[string]()}
-		m.InputsNameSet.Insert("x")
-		node := &protos.NodeProto{Input: []string{"x", "starts", "ends"}}
-		return convertSlice(&onnxgomlx.OpContext{
-			Model:            m,
-			ConvertedOutputs: converted,
-			Node:             node,
-			Inputs:           []*Node{x, converted["starts"], converted["ends"]},
-		})
-	})
-	defer exec.Finalize()
-	got := exec.MustExec1([][][]float32{
+	input := [][][]float32{
 		{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}},
 		{{10, 11, 12}, {13, 14, 15}, {16, 17, 18}},
-	})
-	defer got.FinalizeAll()
-	// ends=3 clamps to dim=2, so axis 0 slices to [1, 2): the second batch only.
-	require.Equal(t, [][][]float32{
+	}
+	want := [][][]float32{
 		{{10, 11, 12}, {13, 14, 15}, {16, 17, 18}},
-	}, got.Value())
+	}
+
+	t.Run("static", func(t *testing.T) {
+		exec := MustNewExec(backend, func(x *Node) *Node {
+			g := x.Graph()
+			converted := map[string]*Node{
+				"x":      x,
+				"starts": Const(g, []int64{1}),
+				"ends":   Const(g, []int64{3}),
+			}
+			m := &onnxgomlx.Model{InputsNameSet: sets.Make[string]()}
+			m.InputsNameSet.Insert("x")
+			node := &protos.NodeProto{Input: []string{"x", "starts", "ends"}}
+			return convertSlice(&onnxgomlx.OpContext{
+				Model:            m,
+				ConvertedOutputs: converted,
+				Node:             node,
+				Inputs:           []*Node{x, converted["starts"], converted["ends"]},
+			})
+		})
+		defer exec.Finalize()
+		got := exec.MustExec1(input)
+		defer got.FinalizeAll()
+		// ends=3 clamps to dim=2, so axis 0 slices to [1, 2): the second batch only.
+		require.Equal(t, want, got.Value())
+	})
+
+	t.Run("runtime ends", func(t *testing.T) {
+		exec := MustNewExec(backend, func(x, ends *Node) *Node {
+			g := x.Graph()
+			converted := map[string]*Node{
+				"x":      x,
+				"starts": Const(g, []int64{1}),
+				"ends":   ends,
+			}
+			m := &onnxgomlx.Model{InputsNameSet: sets.Make[string]()}
+			m.InputsNameSet.Insert("x")
+			m.InputsNameSet.Insert("ends")
+			node := &protos.NodeProto{Input: []string{"x", "starts", "ends"}}
+			return convertSlice(&onnxgomlx.OpContext{
+				Model:            m,
+				ConvertedOutputs: converted,
+				Node:             node,
+				Inputs:           []*Node{x, converted["starts"], ends},
+			})
+		})
+		defer exec.Finalize()
+		got := exec.MustExec1(input, []int64{3})
+		defer got.FinalizeAll()
+		require.Equal(t, want, got.Value())
+	})
 }
 
 func TestSliceDynamicIotaFastPath(t *testing.T) {
-	// The DynamicIota fast paths apply when the operand is a constant iota and
-	// ends is dynamic. ONNX semantics: output[k] = starts[0] + k*steps[0] for
-	// k in [0, ceil((ends-starts)/steps)), for both fast paths.
+	// The DynamicIota fast path applies when the operand is a constant iota,
+	// starts/steps are single-axis constants (step > 0), and ends is dynamic.
+	// ONNX semantics: end is clamped to len(x), and output[k] = start + k*step
+	// for k in [0, ceil(max(end-start, 0)/step)).
 	backend, err := gobackend.New("")
 	require.NoError(t, err)
 	defer backend.Finalize()
-	runCase := func(t *testing.T, firstPath bool, starts, steps []int64, srcSize int, wantDims []int, want []int32) {
-		var gotDims []int
+	runCase := func(t *testing.T, firstPath bool, starts, steps []int64, srcSize int, wantDims []int, wantAxisName string, want []int32) {
+		var gotShape shapes.Shape
 		exec := MustNewExec(backend, func(src *Node) *Node {
 			g := src.Graph()
 			converted := map[string]*Node{
-				// int operand: the fast paths only apply to constant iota
-				// integers (e.g. Shape/Range outputs).
+				// int operand: the fast path only applies to constant iota
+				// integers (e.g. position_ids / Range outputs).
 				"x":      Const(g, []int32{0, 1, 2, 3, 4}),
 				"starts": Const(g, starts),
 				"steps":  Const(g, steps),
@@ -331,23 +363,58 @@ func TestSliceDynamicIotaFastPath(t *testing.T) {
 				Node:             node,
 				Inputs:           []*Node{converted["x"], converted["starts"], converted["ends"], converted["axes"], converted["steps"]},
 			})
-			gotDims = res.Shape().Dimensions
+			gotShape = res.Shape()
 			return res
 		}).WithDynamicAxes([]string{"src"})
 		defer exec.Finalize()
 		got := exec.MustExec1(make([]int64, srcSize))
 		defer got.FinalizeAll()
 		require.Equal(t, want, got.Value())
-		require.Equal(t, wantDims, gotDims)
+		require.Equal(t, wantDims, gotShape.Dimensions)
+		if wantAxisName == "#" {
+			require.True(t, strings.HasPrefix(gotShape.AxisName(0), "#"),
+				"got axis name %q, want generated name", gotShape.AxisName(0))
+		} else {
+			require.Equal(t, wantAxisName, gotShape.AxisName(0))
+		}
 	}
-	t.Run("starts and steps give start + k*step", func(t *testing.T) {
-		runCase(t, false, []int64{1}, []int64{2}, 6, []int{-1}, []int32{1, 3, 5})
+	t.Run("Shape+Gather preserves named dynamic axis when start=0 step=1", func(t *testing.T) {
+		runCase(t, true, []int64{0}, []int64{1}, 4, []int{-1}, "src", []int32{0, 1, 2, 3})
 	})
-	t.Run("length clamped by ends minus starts", func(t *testing.T) {
-		runCase(t, false, []int64{2}, []int64{1}, 6, []int{-1}, []int32{2, 3, 4, 5})
+	t.Run("starts and steps give start + k*step clamped to dimSize", func(t *testing.T) {
+		runCase(t, false, []int64{1}, []int64{2}, 6, []int{-1}, "#", []int32{1, 3})
 	})
-	t.Run("Shape+Gather fast path gives start + k*step", func(t *testing.T) {
-		runCase(t, true, []int64{1}, []int64{2}, 6, []int{-1}, []int32{1, 3, 5})
+	t.Run("length clamped by dimSize minus starts", func(t *testing.T) {
+		runCase(t, false, []int64{2}, []int64{1}, 6, []int{-1}, "#", []int32{2, 3, 4})
+	})
+	t.Run("Shape+Gather with non-zero start and step clamps to dimSize", func(t *testing.T) {
+		runCase(t, true, []int64{1}, []int64{2}, 6, []int{-1}, "#", []int32{1, 3})
+	})
+	t.Run("dynamic starts falls back to runtimeSlice", func(t *testing.T) {
+		exec := MustNewExec(backend, func(starts, ends *Node) *Node {
+			g := starts.Graph()
+			converted := map[string]*Node{
+				"x":      Const(g, []int32{0, 1, 2, 3, 4}),
+				"starts": starts,
+				"ends":   ends,
+				"axes":   Const(g, []int64{0}),
+				"steps":  Const(g, []int64{1}),
+			}
+			m := &onnxgomlx.Model{InputsNameSet: sets.Make[string]()}
+			m.InputsNameSet.Insert("starts")
+			m.InputsNameSet.Insert("ends")
+			node := &protos.NodeProto{Input: []string{"x", "starts", "ends", "axes", "steps"}}
+			return convertSlice(&onnxgomlx.OpContext{
+				Model:            m,
+				ConvertedOutputs: converted,
+				Node:             node,
+				Inputs:           []*Node{converted["x"], starts, ends, converted["axes"], converted["steps"]},
+			})
+		})
+		defer exec.Finalize()
+		got := exec.MustExec1([]int64{2}, []int64{5})
+		defer got.FinalizeAll()
+		require.Equal(t, []int32{2, 3, 4}, got.Value())
 	})
 }
 
