@@ -1,0 +1,114 @@
+{
+  "name": "paddleocr-textline-cls",
+  "family": "tensor",
+  "repo_id": "PaddlePaddle/PP-LCNet_x1_0_textline_ori_onnx",
+  "revision": "7fdcf3cf7061163eda7183b224aa334bd33068f7",
+  "size_tier": "small",
+  "tags": [
+    "vision",
+    "cnn",
+    "nchw",
+    "fp32",
+    "dynamic",
+    "paddle"
+  ],
+  "provenance": {
+    "generator": "modeltests/internal/generators/ort",
+    "command": "GOWORK=off go run ./modeltests/internal/generators/ort -preset=paddleocr-textline-cls",
+    "runtime_version": "onnxruntime 1.32.0 (CPU)",
+    "generated_at": "2026-12-18T17:42:39Z"
+  },
+  "variants": [
+    {
+      "name": "default",
+      "onnx_file": "inference.onnx",
+      "tensor": {
+        "dynamic_axes": {
+          "x": [
+            "batch",
+            "",
+            "",
+            ""
+          ]
+        },
+        "cases": [
+          {
+            "name": "batch1",
+            "seed": 301,
+            "inputs": [
+              {
+                "name": "x",
+                "dtype": "float32",
+                "shape": [
+                  1,
+                  3,
+                  80,
+                  160
+                ],
+                "dist": "normal",
+                "scale": 1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "fetch_name_0",
+                "dtype": "float32",
+                "shape": [
+                  1,
+                  2
+                ],
+                "file": "batch1_out0.f32",
+                "stats": {
+                  "min": 0.4573517143726349,
+                  "max": 0.5426483154296875,
+                  "mean": 0.5000000149011612,
+                  "l2_norm": 0.7096744217444122
+                }
+              }
+            ]
+          },
+          {
+            "name": "batch6",
+            "seed": 302,
+            "inputs": [
+              {
+                "name": "x",
+                "dtype": "float32",
+                "shape": [
+                  6,
+                  3,
+                  80,
+                  160
+                ],
+                "dist": "normal",
+                "scale": 1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "fetch_name_0",
+                "dtype": "float32",
+                "shape": [
+                  6,
+                  2
+                ],
+                "file": "batch6_out0.f32",
+                "stats": {
+                  "min": 0.4108525812625885,
+                  "max": 0.5891473889350891,
+                  "mean": 0.5000000074505806,
+                  "l2_norm": 1.7439655169092239
+                }
+              }
+            ]
+          }
+        ],
+        "tolerances": {
+          "max_abs_diff": 0.005,
+          "max_mean_abs_diff": 0.001,
+          "check_argmax": true
+        }
+      }
+    }
+  ]
+}
