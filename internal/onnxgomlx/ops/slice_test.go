@@ -3,10 +3,13 @@
 package ops
 
 import (
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/gobackend"
+	"github.com/gomlx/compute/shapes"
 	. "github.com/gomlx/gomlx/core/graph"
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/support/sets"
@@ -120,6 +123,20 @@ func TestSliceLegacyAttributes(t *testing.T) {
 			},
 			want: [][]float32{{1, 2}, {4, 5}},
 		},
+		{
+			name: "omitted axes with fewer starts than rank",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 1), intsAttr("ends", 2),
+			},
+			want: [][]float32{{3, 4, 5}},
+		},
+		{
+			name: "open-ended ends at max int64",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 0, 0), intsAttr("ends", math.MaxInt64, 2),
+			},
+			want: [][]float32{{0, 1}, {3, 4}},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -149,26 +166,80 @@ func TestSliceLegacyAttributesDynamicDim(t *testing.T) {
 	backend, err := gobackend.New("")
 	require.NoError(t, err)
 	defer backend.Finalize()
-	exec := MustNewExec(backend, func(x *Node) *Node {
-		node := &protos.NodeProto{OpType: "Slice", Input: []string{"x"}, Output: []string{"y"}, Attribute: []*protos.AttributeProto{
-			intsAttr("starts", 1), intsAttr("ends", 3), intsAttr("axes", 0),
-		}}
-		m := &onnxgomlx.Model{
-			Proto:         protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: 9}}},
-			InputsNameSet: sets.Make[string](),
-		}
-		m.InputsNameSet.Insert("x")
-		return convertSlice(&onnxgomlx.OpContext{
-			Model:            m,
-			ConvertedOutputs: map[string]*Node{"x": x},
-			Node:             node,
-			Inputs:           []*Node{x},
+	tests := []struct {
+		name             string
+		attrs            []*protos.AttributeProto
+		input         [][]float32
+		want          [][]float32
+		wantDims      []int
+		wantAxisNames []string // "#" matches a runtime-generated name (prefix "#"); any other value matches exactly
+	}{
+		{
+			name: "dynamic axis keeps static tail axes",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 1), intsAttr("ends", 3), intsAttr("axes", 0),
+			},
+			input:         [][]float32{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}},
+			want:          [][]float32{{3, 4, 5}, {6, 7, 8}},
+			wantDims:      []int{-1, 3},
+			wantAxisNames: []string{"#", ""},
+		},
+		{
+			name: "static axis of a dynamic tensor stays static",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 1), intsAttr("ends", 3), intsAttr("axes", 1),
+			},
+			input:         [][]float32{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}},
+			want:          [][]float32{{1, 2}, {4, 5}, {7, 8}},
+			wantDims:      []int{-1, 2},
+			wantAxisNames: []string{"rows", ""},
+		},
+		{
+			name: "mixed static and dynamic axes keep static dims",
+			attrs: []*protos.AttributeProto{
+				intsAttr("starts", 1, 2), intsAttr("ends", 3, 5), intsAttr("axes", 0, 1),
+			},
+			input:         [][]float32{{0, 1, 2, 3, 4, 5}, {6, 7, 8, 9, 10, 11}, {12, 13, 14, 15, 16, 17}},
+			want:          [][]float32{{8, 9, 10}, {14, 15, 16}},
+			wantDims:      []int{-1, 3},
+			wantAxisNames: []string{"#", ""},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var gotShape shapes.Shape
+			exec := MustNewExec(backend, func(x *Node) *Node {
+				node := &protos.NodeProto{OpType: "Slice", Input: []string{"x"}, Output: []string{"y"}, Attribute: test.attrs}
+				m := &onnxgomlx.Model{
+					Proto:         protos.ModelProto{OpsetImport: []*protos.OperatorSetIdProto{{Version: 9}}},
+					InputsNameSet: sets.Make[string](),
+				}
+				m.InputsNameSet.Insert("x")
+				res := convertSlice(&onnxgomlx.OpContext{
+					Model:            m,
+					ConvertedOutputs: map[string]*Node{"x": x},
+					Node:             node,
+					Inputs:           []*Node{x},
+				})
+				gotShape = res.Shape()
+				return res
+			}).WithDynamicAxes([]string{"rows", ""})
+			defer exec.Finalize()
+			got := exec.MustExec1(test.input)
+			defer got.FinalizeAll()
+			require.Equal(t, test.want, got.Value())
+			require.Equal(t, test.wantDims, gotShape.Dimensions)
+			for axis, wantName := range test.wantAxisNames {
+				gotName := gotShape.AxisName(axis)
+				if wantName == "#" {
+					require.True(t, strings.HasPrefix(gotName, "#"),
+						"axis %d: got name %q, want a runtime-generated name", axis, gotName)
+				} else {
+					require.Equal(t, wantName, gotName, "axis %d name", axis)
+				}
+			}
 		})
-	}).WithDynamicAxes([]string{"rows", ""})
-	defer exec.Finalize()
-	got := exec.MustExec1([][]float32{{0, 1, 2}, {3, 4, 5}, {6, 7, 8}})
-	defer got.FinalizeAll()
-	require.Equal(t, [][]float32{{3, 4, 5}, {6, 7, 8}}, got.Value())
+	}
 }
 
 func TestSliceEmptyReverse(t *testing.T) {

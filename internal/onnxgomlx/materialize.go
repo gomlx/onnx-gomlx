@@ -98,6 +98,21 @@ func TensorToInts(t *tensors.Tensor) []int {
 	return res
 }
 
+// TensorToInt64s converts elements of the tensor to a slice of int64s, without
+// truncating values that don't fit in int on 32-bit platforms.
+func TensorToInt64s(t *tensors.Tensor) []int64 {
+	res := make([]int64, t.Size())
+	int64Type := reflect.TypeFor[int64]()
+	t.ConstFlatData(func(flat any) {
+		valueOf := reflect.ValueOf(flat)
+		for ii := range valueOf.Len() {
+			elemV := valueOf.Index(ii)
+			res[ii] = elemV.Convert(int64Type).Interface().(int64)
+		}
+	})
+	return res
+}
+
 // TensorToFloat64s converts elements of the tensor to a slice of float64s.
 func TensorToFloat64s(t *tensors.Tensor) []float64 {
 	res := make([]float64, t.Size())

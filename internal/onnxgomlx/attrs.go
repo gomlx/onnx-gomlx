@@ -105,6 +105,20 @@ func GetIntsAttrOr(node *protos.NodeProto, attrName string, defaultValues []int)
 	return SliceMap(attr.Ints, func(i int64) int { return int(i) })
 }
 
+// GetInt64sAttrOr gets an int64 list attribute for node if present or returns defaultValues.
+//
+// Unlike GetIntsAttrOr it returns the attribute values unconverted, so values
+// like open-ended bounds (math.MaxInt64) survive untruncated on 32-bit
+// platforms where int is 32 bits.
+func GetInt64sAttrOr(node *protos.NodeProto, attrName string, defaultValues []int64) []int64 {
+	attr := GetNodeAttr(node, attrName, false)
+	if attr == nil {
+		return defaultValues
+	}
+	AssertNodeAttrType(node, attr, protos.AttributeProto_INTS)
+	return attr.Ints
+}
+
 // GetFloatsAttrOr gets a float list attribute for node if present or returns defaultValues.
 func GetFloatsAttrOr(node *protos.NodeProto, attrName string, defaultValues []float32) []float32 {
 	attr := GetNodeAttr(node, attrName, false)
