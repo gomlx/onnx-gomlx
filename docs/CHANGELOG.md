@@ -3,6 +3,8 @@
 ## Unreleased
 
 - 2026/12/19:
+  - `onnx`, `internal/onnxgomlx`:
+    - Added `Metadata() map[string]string` to `onnx.Model` and `onnxgomlx.Model`, returning a copy of the ONNX `ModelProto.MetadataProps` key-value map (e.g. vocabularies embedded by Paddle exporters).
   - `internal/onnxgomlx`:
     - Updated `isVariableConstant` (`materialize.go`) to also accept scalar bool and float initializers that are not graph inputs as compile-time constants during shape-expression materialization. Fixes static conversion of models (e.g. Paddle-exported PP-DocLayoutV2) whose shape arithmetic uses generated-name scalar initializers (`auto.cast.*` floats, `Less.*` bools): previously those expressions could not be materialized, preventing `Tile`/`Reshape` conversion and cascading into `GridSample` dynamic-shape failures. Added regression tests in `materialize_test.go`.
 

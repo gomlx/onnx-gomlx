@@ -185,6 +185,18 @@ func ReadFile(filePath string) (*Model, error) {
 // Name of the model graph.
 func (m *Model) Name() string { return m.name }
 
+// Metadata returns a copy of the ONNX ModelProto metadata_props key-value map.
+func (m *Model) Metadata() map[string]string {
+	metadata := make(map[string]string, len(m.Proto.MetadataProps))
+	for _, prop := range m.Proto.MetadataProps {
+		if prop == nil {
+			continue
+		}
+		metadata[prop.Key] = prop.Value
+	}
+	return metadata
+}
+
 // BaseDir returns the directory containing the ONNX model file.
 // This is used for resolving external data file paths.
 // Returns an empty string if the model was not loaded from a file.

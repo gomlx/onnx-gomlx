@@ -24,6 +24,9 @@ type Model interface {
 	// Name of the model graph.
 	Name() string
 
+	// Metadata returns a copy of the ONNX ModelProto metadata_props key-value map.
+	Metadata() map[string]string
+
 	// Close releases resources held by the model.
 	Close() error
 
