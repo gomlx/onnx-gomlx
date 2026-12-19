@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 2026/12/19:
+  - `internal/onnxgomlx`:
+    - Updated `isVariableConstant` (`materialize.go`) to also accept scalar bool and float initializers that are not graph inputs as compile-time constants during shape-expression materialization. Fixes static conversion of models (e.g. Paddle-exported PP-DocLayoutV2) whose shape arithmetic uses generated-name scalar initializers (`auto.cast.*` floats, `Less.*` bools): previously those expressions could not be materialized, preventing `Tile`/`Reshape` conversion and cascading into `GridSample` dynamic-shape failures. Added regression tests in `materialize_test.go`.
+
 - 2026/12/18:
   - `internal/onnxgomlx/ops`:
     - Added opset <= 9 attribute-style `Slice` support (`slice.go`): `convertSlice` now selects `convertLegacySlice` when the `ai.onnx` opset version is < 10, reading `starts`/`ends` and the optional `axes` (defaulting to `0..len(starts)-1`) from node attributes with steps fixed at 1 (steps were introduced in opset 10). Fixes models exported by `paddle2onnx` at opset 9 (e.g. PaddleOCR textline orientation classifier models).

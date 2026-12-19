@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gomlx/compute-onnx/support/protos"
+	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/dtypes/bfloat16"
 	"github.com/gomlx/compute/dtypes/float16"
 	"github.com/gomlx/exceptions"
@@ -266,9 +267,20 @@ func (m *Model) isVariableConstant(varName string) bool {
 	if strings.Contains(lowerName, "const") {
 		return true
 	}
-	// For variables without "constant" in the name, only accept integer types
-	// since they're more likely to represent shape/axis metadata.
-	return shape.DType.IsInt()
+	// For variables without "constant" in the name, integer types are more likely
+	// to represent shape/axis metadata.
+	if shape.DType.IsInt() {
+		return true
+	}
+	// Some exporters (e.g. Paddle) embed scalar bool/float constants in shape
+	// arithmetic under generated names (e.g. "auto.cast.123", "Less.1"), so accept
+	// scalar bool/float variables — unless they are graph inputs that may be
+	// overridden at runtime — to allow those shape expressions to be materialized.
+	if shape.Size() == 1 && !m.InputsNameSet.Has(varName) &&
+		(shape.DType == dtypes.Bool || shape.DType.IsFloat()) {
+		return true
+	}
+	return false
 }
 
 // materializeConstantExpression materializes a node to its constant expression.

@@ -3,11 +3,15 @@
 package onnxgomlx_test
 
 import (
+	"encoding/binary"
+	"math"
 	"testing"
 
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/gobackend"
+	"github.com/gomlx/exceptions"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
+	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
 	_ "github.com/gomlx/onnx-gomlx/internal/onnxgomlx/all"
 	"github.com/stretchr/testify/require"
@@ -444,4 +448,236 @@ func TestGatherShapeStaticAxisOnDynamicTensor(t *testing.T) {
 	for _, r := range res2 {
 		r.FinalizeAll()
 	}
+}
+
+func makeScalarInitializerProto(name string, dtype protos.TensorProto_DataType, value float64) *protos.TensorProto {
+	tp := &protos.TensorProto{Name: name, Dims: []int64{1}, DataType: int32(dtype)}
+	switch dtype {
+	case protos.TensorProto_FLOAT:
+		raw := make([]byte, 4)
+		binary.LittleEndian.PutUint32(raw, math.Float32bits(float32(value)))
+		tp.RawData = raw
+	case protos.TensorProto_DOUBLE:
+		raw := make([]byte, 8)
+		binary.LittleEndian.PutUint64(raw, math.Float64bits(value))
+		tp.RawData = raw
+	case protos.TensorProto_BOOL:
+		v := int32(0)
+		if value != 0 {
+			v = 1
+		}
+		tp.Int32Data = []int32{v}
+	default:
+		panic("unsupported scalar initializer type")
+	}
+	return tp
+}
+
+// makeScaledTileGraph builds Shape(x)[1] -> cast to scaleDType -> multiply by
+// scalar initializer -> cast to int64 -> Tile repeats.
+func makeScaledTileGraph(scaleInit *protos.TensorProto, scaleDType protos.TensorProto_DataType) *protos.GraphProto {
+	return &protos.GraphProto{
+		Name:        "scaled_tile",
+		Input:       []*protos.ValueInfoProto{makeSymbolicValueInfo("x", protos.TensorProto_FLOAT, "batch", "seq")},
+		Output:      []*protos.ValueInfoProto{makeSymbolicValueInfo("tiled", protos.TensorProto_FLOAT, "batch", "tiled_seq")},
+		Initializer: []*protos.TensorProto{scaleInit},
+		Node: []*protos.NodeProto{
+			{OpType: "Shape", Input: []string{"x"}, Output: []string{"x_shape"}},
+			makeInt64ConstNode("idx1", []int64{1}, []int64{1}),
+			{OpType: "Gather", Input: []string{"x_shape", "idx1"}, Output: []string{"seq_dim"}},
+			{
+				OpType: "Cast", Input: []string{"seq_dim"}, Output: []string{"seq_f"},
+				Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(scaleDType)}},
+			},
+			{OpType: "Mul", Input: []string{"seq_f", scaleInit.Name}, Output: []string{"scaled_f"}},
+			{
+				OpType: "Cast", Input: []string{"scaled_f"}, Output: []string{"scaled_i"},
+				Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_INT64)}},
+			},
+			makeInt64ConstNode("one_vec", []int64{1}, []int64{1}),
+			{
+				OpType: "Concat", Input: []string{"one_vec", "scaled_i"}, Output: []string{"repeats"},
+				Attribute: []*protos.AttributeProto{{Name: "axis", Type: protos.AttributeProto_INT, I: 0}},
+			},
+			{OpType: "Tile", Input: []string{"x", "repeats"}, Output: []string{"tiled"}},
+		},
+	}
+}
+
+// makeBoolTileGraph builds Shape(x)[1] -> Where(bool scalar, seq_dim, seq_dim+1)
+// -> Tile repeats.
+func makeBoolTileGraph(flag *protos.TensorProto) *protos.GraphProto {
+	return &protos.GraphProto{
+		Name:        "bool_tile",
+		Input:       []*protos.ValueInfoProto{makeSymbolicValueInfo("x", protos.TensorProto_FLOAT, "batch", "seq")},
+		Output:      []*protos.ValueInfoProto{makeSymbolicValueInfo("tiled", protos.TensorProto_FLOAT, "batch", "tiled_seq")},
+		Initializer: []*protos.TensorProto{flag},
+		Node: []*protos.NodeProto{
+			{OpType: "Shape", Input: []string{"x"}, Output: []string{"x_shape"}},
+			makeInt64ConstNode("idx1", []int64{1}, []int64{1}),
+			{OpType: "Gather", Input: []string{"x_shape", "idx1"}, Output: []string{"seq_dim"}},
+			makeInt64ConstNode("one_vec", []int64{1}, []int64{1}),
+			{OpType: "Add", Input: []string{"seq_dim", "one_vec"}, Output: []string{"seq_plus1"}},
+			{OpType: "Where", Input: []string{flag.Name, "seq_dim", "seq_plus1"}, Output: []string{"chosen"}},
+			{
+				OpType: "Concat", Input: []string{"one_vec", "chosen"}, Output: []string{"repeats"},
+				Attribute: []*protos.AttributeProto{{Name: "axis", Type: protos.AttributeProto_INT, I: 0}},
+			},
+			{OpType: "Tile", Input: []string{"x", "repeats"}, Output: []string{"tiled"}},
+		},
+	}
+}
+
+// TestMaterializeShapeWithScalarInitializers verifies that scalar float/bool variables
+// under generated names (as used by Paddle-exported shape arithmetic) can be materialized
+// when they are not graph inputs.
+func TestMaterializeShapeWithScalarInitializers(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+
+	runTileCase := func(t *testing.T, m *onnxgomlx.Model, in [][]float32, wantDims []int, want [][]float32) {
+		t.Helper()
+		store := model.NewStore()
+		require.NoError(t, m.VariablesToScope(store.RootScope()))
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, x *Node) *Node {
+			outs := m.CallGraph(scope, x.Graph(), map[string]*Node{"x": x})
+			require.False(t, outs[0].Shape().IsDynamic())
+			require.Equal(t, wantDims, outs[0].Shape().Dimensions)
+			return outs[0]
+		})
+		defer exec.Finalize()
+
+		got := exec.MustExec1(in)
+		defer got.FinalizeAll()
+		require.Equal(t, want, got.Value())
+	}
+
+	for _, tc := range []struct {
+		name  string
+		dtype protos.TensorProto_DataType
+	}{
+		{"float32", protos.TensorProto_FLOAT},
+		{"float64", protos.TensorProto_DOUBLE},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			scaleInit := makeScalarInitializerProto("auto.cast.123", tc.dtype, 2)
+			m := parseTestGraphProto(t, makeScaledTileGraph(scaleInit, tc.dtype))
+			defer func() { _ = m.Close() }()
+
+			runTileCase(t, m,
+				[][]float32{{1, 2, 3}, {4, 5, 6}},
+				[]int{2, 18},
+				[][]float32{
+					{1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3},
+					{4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6},
+				})
+		})
+	}
+
+	t.Run("fractional_float_scalar", func(t *testing.T) {
+		scaleInit := makeScalarInitializerProto("auto.cast.123", protos.TensorProto_FLOAT, 0.5)
+		m := parseTestGraphProto(t, makeScaledTileGraph(scaleInit, protos.TensorProto_FLOAT))
+		defer func() { _ = m.Close() }()
+
+		runTileCase(t, m,
+			[][]float32{{1, 2, 3, 4}, {5, 6, 7, 8}},
+			[]int{2, 8},
+			[][]float32{
+				{1, 2, 3, 4, 1, 2, 3, 4},
+				{5, 6, 7, 8, 5, 6, 7, 8},
+			})
+	})
+
+	t.Run("rank0_scalar", func(t *testing.T) {
+		scaleInit := makeScalarInitializerProto("auto.cast.123", protos.TensorProto_FLOAT, 2)
+		scaleInit.Dims = nil
+		m := parseTestGraphProto(t, makeScaledTileGraph(scaleInit, protos.TensorProto_FLOAT))
+		defer func() { _ = m.Close() }()
+
+		runTileCase(t, m,
+			[][]float32{{1, 2, 3}, {4, 5, 6}},
+			[]int{2, 18},
+			[][]float32{
+				{1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3},
+				{4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6},
+			})
+	})
+
+	t.Run("bool", func(t *testing.T) {
+		flag := makeScalarInitializerProto("Less.1", protos.TensorProto_BOOL, 1)
+		m := parseTestGraphProto(t, makeBoolTileGraph(flag))
+		defer func() { _ = m.Close() }()
+
+		runTileCase(t, m,
+			[][]float32{{1, 2, 3}, {4, 5, 6}},
+			[]int{2, 9},
+			[][]float32{
+				{1, 2, 3, 1, 2, 3, 1, 2, 3},
+				{4, 5, 6, 4, 5, 6, 4, 5, 6},
+			})
+	})
+
+	t.Run("graph_input_not_constant", func(t *testing.T) {
+		scaleInit := makeScalarInitializerProto("auto.cast.123", protos.TensorProto_FLOAT, 2)
+		g := makeScaledTileGraph(scaleInit, protos.TensorProto_FLOAT)
+		g.Input = append(g.Input, makeSymbolicValueInfo("auto.cast.123", protos.TensorProto_FLOAT, "one"))
+		m := parseTestGraphProto(t, g)
+		defer func() { _ = m.Close() }()
+
+		store := model.NewStore()
+		require.NoError(t, m.VariablesToScope(store.RootScope()))
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, x, scale *Node) *Node {
+			outs := m.CallGraph(scope, x.Graph(), map[string]*Node{"x": x, "auto.cast.123": scale})
+			return outs[0]
+		})
+		defer exec.Finalize()
+
+		err := exceptions.TryCatch[error](func() {
+			_ = exec.MustExec1([][]float32{{1, 2, 3}, {4, 5, 6}}, []float32{2})
+		})
+		require.ErrorContains(t, err, "non-constant")
+	})
+
+	t.Run("bool_graph_input_not_constant", func(t *testing.T) {
+		flag := makeScalarInitializerProto("Less.1", protos.TensorProto_BOOL, 1)
+		g := makeBoolTileGraph(flag)
+		g.Input = append(g.Input, makeSymbolicValueInfo("Less.1", protos.TensorProto_BOOL, "one"))
+		m := parseTestGraphProto(t, g)
+		defer func() { _ = m.Close() }()
+
+		store := model.NewStore()
+		require.NoError(t, m.VariablesToScope(store.RootScope()))
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, x, flag *Node) *Node {
+			outs := m.CallGraph(scope, x.Graph(), map[string]*Node{"x": x, "Less.1": flag})
+			return outs[0]
+		})
+		defer exec.Finalize()
+
+		err := exceptions.TryCatch[error](func() {
+			_ = exec.MustExec1([][]float32{{1, 2, 3}, {4, 5, 6}}, []bool{true})
+		})
+		require.ErrorContains(t, err, "non-constant")
+	})
+
+	t.Run("non_scalar_not_constant", func(t *testing.T) {
+		scaleInit := makeScalarInitializerProto("auto.cast.123", protos.TensorProto_FLOAT, 2)
+		scaleInit.Dims = []int64{2}
+		scaleInit.RawData = append(scaleInit.RawData, scaleInit.RawData...)
+		m := parseTestGraphProto(t, makeScaledTileGraph(scaleInit, protos.TensorProto_FLOAT))
+		defer func() { _ = m.Close() }()
+
+		store := model.NewStore()
+		require.NoError(t, m.VariablesToScope(store.RootScope()))
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, x *Node) *Node {
+			outs := m.CallGraph(scope, x.Graph(), map[string]*Node{"x": x})
+			return outs[0]
+		})
+		defer exec.Finalize()
+
+		err := exceptions.TryCatch[error](func() {
+			_ = exec.MustExec1([][]float32{{1, 2, 3}, {4, 5, 6}})
+		})
+		require.ErrorContains(t, err, "non-constant")
+	})
 }
