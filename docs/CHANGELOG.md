@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 2026/12/20:
+  - `internal/onnxgomlx`:
+    - Added `PrepareSubGraphCaptures` and `CollectSubGraphFreeRefs` (`graph.go`) so outer-scope nodes and model-level initializers referenced by `If`/`Loop` subgraphs are resolved in the enclosing graph and captured by GoMLX closures (preserving `model.Variable` identity and avoiding per-iteration recomputation). Fixed duplicate `savedVariables` overwrite and added `subGraphProto.Input` shadowing cleanup in `ConvertSubGraph`, prevented empty `node.Output[0]` from polluting `convertedOutputs[""]` in `ConvertNode`, and updated `FreeUnusedVariables` (`variables.go`) to scan nested control-flow subgraphs.
+  - `internal/onnxgomlx/ops`:
+    - Added fixed-shape ONNX `Loop` support (`loop.go`, `loop_test.go`, Phase 1 for issue #161): lowers shape-invariant loop-carried state to `graph.While`, supporting optional trip count `M`, optional initial condition `cond`, `iteration_num` (including rank-1 `[1]` Paddle declarations), zero-trip short-circuiting, outer captures, and scan outputs with a statically known trip count `M` (full-trip static buffers and early-exit trimming on dynamic-shape backends). Growing/changing loop-carried shapes return a clear error pointing to Phase 2 (issue #161).
+
 - 2026/12/19:
   - `onnx`, `internal/onnxgomlx`:
     - Added `Metadata() map[string]string` to `onnx.Model` and `onnxgomlx.Model`, returning a copy of the ONNX `ModelProto.MetadataProps` key-value map (e.g. vocabularies embedded by Paddle exporters).

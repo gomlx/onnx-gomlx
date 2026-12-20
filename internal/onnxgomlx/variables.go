@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/exceptions"
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/onnx-gomlx/onnx"
@@ -44,18 +45,38 @@ func SafeVarName(onnxName string) (gomlxName string) {
 }
 
 // FreeUnusedVariables removes initializers that are not referenced by any node input
-// in the graph. This is useful after fusion detection creates new combined initializers,
-// leaving the original individual weights unused.
+// in the graph (or nested control-flow subgraphs). This is useful after fusion detection
+// creates new combined initializers, leaving the original individual weights unused.
 func (m *Model) FreeUnusedVariables() {
-	// Collect all names referenced as node inputs.
+	// Collect all names referenced as node inputs or subgraph outputs (recursively).
 	referenced := make(map[string]bool)
-	for _, node := range m.Proto.Graph.Node {
-		for _, input := range node.Input {
-			if input != "" {
-				referenced[input] = true
+	var collectGraphRefs func(g *protos.GraphProto)
+	collectGraphRefs = func(g *protos.GraphProto) {
+		if g == nil {
+			return
+		}
+		for _, node := range g.Node {
+			for _, input := range node.Input {
+				if input != "" {
+					referenced[input] = true
+				}
+			}
+			for _, attr := range node.Attribute {
+				if attr.G != nil {
+					collectGraphRefs(attr.G)
+				}
+				for _, cg := range attr.Graphs {
+					collectGraphRefs(cg)
+				}
+			}
+		}
+		for _, out := range g.Output {
+			if out != nil && out.Name != "" {
+				referenced[out.Name] = true
 			}
 		}
 	}
+	collectGraphRefs(m.Proto.Graph)
 
 	// Also keep initializers referenced by fusion external inputs.
 	for _, cand := range m.DetectedFusions {

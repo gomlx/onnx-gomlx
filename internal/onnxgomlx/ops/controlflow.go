@@ -76,6 +76,9 @@ func convertIf(ctx *onnxgomlx.OpContext) *Node {
 		return nil
 	}
 
+	m.PrepareSubGraphCaptures(scope, g, thenGraph, convertedOutputs)
+	m.PrepareSubGraphCaptures(scope, g, elseGraph, convertedOutputs)
+
 	trueBranch := NewClosure(g, func(branchG *Graph) []*Node {
 		return m.ConvertSubGraph(scope, branchG, thenGraph, maps.Clone(convertedOutputs))
 	})

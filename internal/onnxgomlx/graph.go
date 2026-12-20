@@ -236,8 +236,107 @@ func (m *Model) recursiveCallGraph(scope *model.Scope, g *Graph, nodeOutputName 
 	m.ConvertNode(scope, g, onnxNode, convertedOutputs)
 }
 
-// ConvertSubGraph converts an ONNX sub-graph (used in control flow ops like If) to GoMLX nodes.
-// It takes the parent graph g and the sub-graph proto, along with the current convertedOutputs mapping.
+// CollectSubGraphFreeRefs returns the deduplicated list of value names referenced
+// by subGraphProto (including nested subgraphs) that are not defined locally by
+// subGraphProto's inputs, initializers, or node outputs.
+func CollectSubGraphFreeRefs(subGraphProto *protos.GraphProto) []string {
+	if subGraphProto == nil {
+		return nil
+	}
+	localDefs := sets.Make[string]()
+	for _, in := range subGraphProto.Input {
+		if in != nil && in.Name != "" {
+			localDefs.Insert(in.Name)
+		}
+	}
+	for _, init := range subGraphProto.Initializer {
+		if init != nil && init.Name != "" {
+			localDefs.Insert(init.Name)
+		}
+	}
+	for _, node := range subGraphProto.Node {
+		for _, out := range node.Output {
+			if out != "" {
+				localDefs.Insert(out)
+			}
+		}
+	}
+
+	seen := sets.Make[string]()
+	var freeRefs []string
+	addRef := func(name string) {
+		if name == "" || localDefs.Has(name) || seen.Has(name) {
+			return
+		}
+		seen.Insert(name)
+		freeRefs = append(freeRefs, name)
+	}
+
+	for _, node := range subGraphProto.Node {
+		for _, in := range node.Input {
+			addRef(in)
+		}
+		for _, attr := range node.Attribute {
+			if attr.G != nil {
+				for _, ref := range CollectSubGraphFreeRefs(attr.G) {
+					addRef(ref)
+				}
+			}
+			for _, cg := range attr.Graphs {
+				for _, ref := range CollectSubGraphFreeRefs(cg) {
+					addRef(ref)
+				}
+			}
+		}
+	}
+	for _, out := range subGraphProto.Output {
+		if out != nil {
+			addRef(out.Name)
+		}
+	}
+	return freeRefs
+}
+
+// PrepareSubGraphCaptures ensures that any outer-scope nodes and model-level
+// initializers referenced by subGraphProto are already converted in parentG
+// (and recorded in parentConvertedOutputs) before entering a GoMLX closure.
+//
+// This guarantees that outer weights stay GoMLX variables (captured once rather
+// than copied as inline constants inside the closure) and that outer nodes are
+// computed once in parentG rather than recomputed inside a branch or loop body.
+func (m *Model) PrepareSubGraphCaptures(scope *model.Scope, parentG *Graph, subGraphProto *protos.GraphProto, parentConvertedOutputs map[string]*Node) {
+	if subGraphProto == nil {
+		return
+	}
+	var reader onnx.ExternalDataReader
+	for _, name := range CollectSubGraphFreeRefs(subGraphProto) {
+		if _, found := parentConvertedOutputs[name]; found {
+			continue
+		}
+		if initializerProto, found := m.VariableNameToValue[name]; found {
+			if scope != nil {
+				m.recursiveCallGraph(scope, parentG, name, parentConvertedOutputs)
+			} else {
+				if reader == nil {
+					reader = m.GetExternalDataReader()
+				}
+				tensor, err := ONNXTensorToGoMLX(parentG.Backend(), initializerProto, reader)
+				if err != nil {
+					exceptions.Panicf("failed to convert model initializer %q for sub-graph capture: %v", name, err)
+				}
+				parentConvertedOutputs[name] = Const(parentG, tensor)
+			}
+			continue
+		}
+		if _, found := m.NodeOutputToNode[name]; found {
+			m.recursiveCallGraph(scope, parentG, name, parentConvertedOutputs)
+		}
+	}
+}
+
+// ConvertSubGraph converts an ONNX sub-graph (used in control flow ops like If and Loop) to GoMLX nodes.
+// It takes the target graph g (which may be a closure graph) and the sub-graph proto, along with the current
+// convertedOutputs mapping (which for Loop should already contain the bound sub-graph inputs).
 // Returns a slice of output nodes from the sub-graph in the order they appear in the sub-graph's output list.
 func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *protos.GraphProto, parentConvertedOutputs map[string]*Node) []*Node {
 	// Create a new local scope for the sub-graph
@@ -253,7 +352,28 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 	// with main graph names).
 	subGraphInitializers := make(map[string]*protos.TensorProto)
 	savedVariables := make(map[string]*protos.TensorProto)
+	shadowedInputs := sets.Make[string]()
+	savedNodes := make(map[string]*protos.NodeProto)
 	reader := m.GetExternalDataReader()
+
+	// Hide any outer variable or node entries shadowed by sub-graph inputs so that
+	// constant materialization does not confuse a loop/sub-graph parameter with an
+	// outer value of the same name.
+	for _, in := range subGraphProto.Input {
+		if in == nil || in.Name == "" {
+			continue
+		}
+		shadowedInputs.Insert(in.Name)
+		if orig, exists := m.VariableNameToValue[in.Name]; exists {
+			savedVariables[in.Name] = orig
+			delete(m.VariableNameToValue, in.Name)
+		}
+		if orig, exists := m.NodeOutputToNode[in.Name]; exists {
+			savedNodes[in.Name] = orig
+			delete(m.NodeOutputToNode, in.Name)
+		}
+	}
+
 	for _, initializerProto := range subGraphProto.Initializer {
 		initializerName := initializerProto.Name
 		if initializerName == "" {
@@ -266,16 +386,17 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 		}
 		localConvertedOutputs[initializerName] = Const(g, tensor)
 		subGraphInitializers[initializerName] = initializerProto
-		// Save original before overwriting
-		if orig, exists := m.VariableNameToValue[initializerName]; exists {
-			savedVariables[initializerName] = orig
+		// Save original before overwriting (unless already saved by shadowedInputs).
+		if _, alreadySaved := savedVariables[initializerName]; !alreadySaved {
+			if orig, exists := m.VariableNameToValue[initializerName]; exists {
+				savedVariables[initializerName] = orig
+			}
 		}
 		m.VariableNameToValue[initializerName] = initializerProto
 	}
 
 	// Build a mapping from output name to the node that produces it (for this sub-graph only)
 	subGraphNodeOutputToNode := make(map[string]*protos.NodeProto)
-	savedNodes := make(map[string]*protos.NodeProto)
 	for _, node := range subGraphProto.Node {
 		for _, outputName := range node.Output {
 			if outputName != "" {
@@ -289,15 +410,12 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 	// Note: this temporary mutation is not concurrency-safe, but graph construction is single-threaded.
 	// Save original entries so we can restore them (sub-graph outputs may shadow parent names).
 	for outputName, node := range subGraphNodeOutputToNode {
-		if orig, exists := m.NodeOutputToNode[outputName]; exists {
-			savedNodes[outputName] = orig
+		if _, alreadySaved := savedNodes[outputName]; !alreadySaved {
+			if orig, exists := m.NodeOutputToNode[outputName]; exists {
+				savedNodes[outputName] = orig
+			}
 		}
 		m.NodeOutputToNode[outputName] = node
-	}
-	for initName := range subGraphInitializers {
-		if orig, exists := m.VariableNameToValue[initName]; exists {
-			savedVariables[initName] = orig
-		}
 	}
 
 	// Consolidated cleanup: restore original entries or remove temporary ones.
@@ -314,6 +432,14 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 				m.NodeOutputToNode[outputName] = orig
 			} else {
 				delete(m.NodeOutputToNode, outputName)
+			}
+		}
+		for inName := range shadowedInputs {
+			if orig, wasSaved := savedVariables[inName]; wasSaved {
+				m.VariableNameToValue[inName] = orig
+			}
+			if orig, wasSaved := savedNodes[inName]; wasSaved {
+				m.NodeOutputToNode[inName] = orig
 			}
 		}
 	}()
@@ -469,8 +595,10 @@ func (m *Model) ConvertNode(scope *model.Scope, g *Graph, node *protos.NodeProto
 		ConvertedOutputs: convertedOutputs,
 	})
 	if result != nil {
-		convertedOutputs[node.Output[0]] = result
-	} else {
+		if len(node.Output) > 0 && node.Output[0] != "" {
+			convertedOutputs[node.Output[0]] = result
+		}
+	} else if len(node.Output) > 0 && node.Output[0] != "" {
 		exceptions.Panicf("nil output for ONNX node %q", node.Name)
 	}
 }
