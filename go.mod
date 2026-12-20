@@ -35,7 +35,7 @@ require (
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/gofrs/flock v0.13.0 // indirect
-	github.com/gomlx/compute-cuda v0.1.11-0.20261218204600-fb223a5fddfe // indirect
+	github.com/gomlx/compute-cuda v0.1.11-0.20261220185846-6fb638cad62b // indirect
 	github.com/gomlx/go-darwinml v0.1.24-0.20261218204608-2a026fe1cb7f // indirect
 	github.com/gomlx/go-xla v0.4.46-0.20261218204612-3ef8f552278e // indirect
 	github.com/google/go-cmp v0.7.0 // indirect

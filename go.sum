@@ -56,8 +56,8 @@ github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0 h1:DACJavvAHhabrF0
 github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0/go.mod h1:E/TSTwGwJL78qG/PmXZO1EjYhfJinVAhrmmHX6Z8B9k=
 github.com/gomlx/compute v0.1.46-0.20261220182814-1c3300929bd2 h1:SU3is+JgOqzvlCd9RwzRa5/CnjgiIZIFFTwu3BUTCto=
 github.com/gomlx/compute v0.1.46-0.20261220182814-1c3300929bd2/go.mod h1:fzjvKz/KXBeY6mrgnDovo5wNKG/hs77A32MGLXyMp08=
-github.com/gomlx/compute-cuda v0.1.11-0.20261218204600-fb223a5fddfe h1:Bl3VkZRMah6J6qea8vOwlN1tdCR3f8+N3ZmBh0pWbhI=
-github.com/gomlx/compute-cuda v0.1.11-0.20261218204600-fb223a5fddfe/go.mod h1:f7ppHkhmlarilLG4zrgGcLWH78QzdeGuzzX6L7BlV2k=
+github.com/gomlx/compute-cuda v0.1.11-0.20261220185846-6fb638cad62b h1:NTsIBVdUyawdxEv6ctYb/oKwJIhh594qO8bu6pwth1E=
+github.com/gomlx/compute-cuda v0.1.11-0.20261220185846-6fb638cad62b/go.mod h1:Csspa8IYtjHmIfz676nVnhkKU8mixzWhi+tzH9UPOQk=
 github.com/gomlx/compute-onnx v0.1.47-0.20261218204603-0f3d9782db21 h1:nSZQmWfH5MvYXHDQqeN3arSFvaLf6CMY4QG3YRtnTck=
 github.com/gomlx/compute-onnx v0.1.47-0.20261218204603-0f3d9782db21/go.mod h1:CH/vhsbT8YR5UNzA8N8gud1U67UzGTtRF9MxxfVveBU=
 github.com/gomlx/exceptions v0.0.3 h1:HKnTgEjj4jlmhr8zVFkTP9qmV1ey7ypYYosQ8GzXWuM=
