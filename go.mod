@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/chewxy/math32 v1.11.1
 	github.com/daulet/tokenizers v1.27.0
-	github.com/gomlx/compute v0.1.46-0.20261218204525-7a7dda663228
+	github.com/gomlx/compute v0.1.46-0.20261220140559-aaa598691c73
 	github.com/gomlx/compute-onnx v0.1.47-0.20261218204603-0f3d9782db21
 	github.com/gomlx/exceptions v0.0.3
 	github.com/gomlx/go-huggingface v0.4.54-0.20261220124235-caefa9ac9f5e

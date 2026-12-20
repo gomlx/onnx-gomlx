@@ -7,7 +7,6 @@ import (
 
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/gobackend"
-	"github.com/gomlx/exceptions"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/model"
@@ -871,7 +870,7 @@ func TestLoop(t *testing.T) {
 		require.InDelta(t, float32(11), got.Value(), 1e-5)
 	})
 
-	t.Run("growing_shape_returns_clear_error", func(t *testing.T) {
+	t.Run("growing_1d_history", func(t *testing.T) {
 		body := &protos.GraphProto{
 			Name: "grow_history",
 			Input: []*protos.ValueInfoProto{
@@ -898,13 +897,13 @@ func TestLoop(t *testing.T) {
 		gProto := &protos.GraphProto{
 			Name: "loop_growing",
 			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("trips", protos.TensorProto_INT64),
 				makeTensorValueInfo("hist0", protos.TensorProto_INT64, 1),
 			},
 			Output: []*protos.ValueInfoProto{
 				makeTensorValueInfo("hist_final", protos.TensorProto_INT64, -1),
 			},
 			Node: []*protos.NodeProto{
-				makeLoopConstInt64("trips", nil, 3),
 				{
 					OpType: "Loop",
 					Input:  []string{"trips", "", "hist0"},
@@ -919,16 +918,206 @@ func TestLoop(t *testing.T) {
 		defer func() { _ = m.Close() }()
 
 		store := model.NewStore()
-		exec := model.MustNewExec(backend, store, func(scope *model.Scope, hist0 *Node) *Node {
-			return m.CallGraph(scope, hist0.Graph(), map[string]*Node{"hist0": hist0})[0]
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, trips, hist0 *Node) *Node {
+			return m.CallGraph(scope, hist0.Graph(), map[string]*Node{"trips": trips, "hist0": hist0})[0]
 		})
 		defer exec.Finalize()
 
-		err := exceptions.TryCatch[error](func() {
-			_ = exec.MustExec1([]int64{1})
+		got0 := exec.MustExec1(int64(0), []int64{1})
+		require.Equal(t, []int64{1}, got0.Value())
+		got0.FinalizeAll()
+
+		got3 := exec.MustExec1(int64(3), []int64{1})
+		require.Equal(t, []int64{1, 7, 7, 7}, got3.Value())
+		got3.FinalizeAll()
+	})
+
+	t.Run("growing_kv_cache_from_zero_with_dynamic_batch", func(t *testing.T) {
+		// Simulates autoregressive decoder (like PP-FormulaNet_plus-M):
+		// K and V caches start empty [batch, 2, 0, 3] and grow by +1 on axis 2 each step,
+		// sharing symbolic dim "past" -> "next_past".
+		makeDynSymVI := func(name string, dt protos.TensorProto_DataType, dims ...any) *protos.ValueInfoProto {
+			protoDims := make([]*protos.TensorShapeProto_Dimension, len(dims))
+			for i, d := range dims {
+				switch v := d.(type) {
+				case int64:
+					protoDims[i] = &protos.TensorShapeProto_Dimension{
+						Value: &protos.TensorShapeProto_Dimension_DimValue{DimValue: v},
+					}
+				case string:
+					protoDims[i] = &protos.TensorShapeProto_Dimension{
+						Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: v},
+					}
+				}
+			}
+			return &protos.ValueInfoProto{
+				Name: name,
+				Type: &protos.TypeProto{
+					Value: &protos.TypeProto_TensorType{
+						TensorType: &protos.TypeProto_Tensor{
+							ElemType: int32(dt),
+							Shape:    &protos.TensorShapeProto{Dim: protoDims},
+						},
+					},
+				},
+			}
+		}
+
+		body := &protos.GraphProto{
+			Name: "grow_kv",
+			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("iter", protos.TensorProto_INT64),
+				makeTensorValueInfo("cond_in", protos.TensorProto_BOOL),
+				makeDynSymVI("k_in", protos.TensorProto_FLOAT, "batch", int64(2), "past", int64(3)),
+				makeDynSymVI("v_in", protos.TensorProto_FLOAT, "batch", int64(2), "past", int64(3)),
+			},
+			Output: []*protos.ValueInfoProto{
+				makeTensorValueInfo("cond_in", protos.TensorProto_BOOL),
+				makeDynSymVI("k_out", protos.TensorProto_FLOAT, "batch", int64(2), "next_past", int64(3)),
+				makeDynSymVI("v_out", protos.TensorProto_FLOAT, "batch", int64(2), "next_past", int64(3)),
+			},
+			Node: []*protos.NodeProto{
+				{
+					OpType: "Concat",
+					Input:  []string{"k_in", "step_kv"},
+					Output: []string{"k_out"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "axis", Type: protos.AttributeProto_INT, I: 2},
+					},
+				},
+				{
+					OpType: "Concat",
+					Input:  []string{"v_in", "step_kv"},
+					Output: []string{"v_out"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "axis", Type: protos.AttributeProto_INT, I: 2},
+					},
+				},
+			},
+		}
+		gProto := &protos.GraphProto{
+			Name: "loop_growing_kv",
+			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("trips", protos.TensorProto_INT64),
+				makeDynSymVI("step_kv", protos.TensorProto_FLOAT, "batch", int64(2), int64(1), int64(3)),
+				makeDynSymVI("empty_kv", protos.TensorProto_FLOAT, "batch", int64(2), int64(0), int64(3)),
+			},
+			Output: []*protos.ValueInfoProto{
+				makeDynSymVI("k_final", protos.TensorProto_FLOAT, "batch", int64(2), "out_len", int64(3)),
+				makeDynSymVI("v_final", protos.TensorProto_FLOAT, "batch", int64(2), "out_len", int64(3)),
+			},
+			Node: []*protos.NodeProto{
+				{
+					OpType: "Loop",
+					Input:  []string{"trips", "", "empty_kv", "empty_kv"},
+					Output: []string{"k_final", "v_final"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "body", Type: protos.AttributeProto_GRAPH, G: body},
+					},
+				},
+			},
+		}
+		m := parseLoopTestGraph(t, gProto)
+		defer func() { _ = m.Close() }()
+
+		store := model.NewStore()
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, trips, stepKV, emptyKV *Node) []*Node {
+			return m.CallGraph(scope, stepKV.Graph(), map[string]*Node{
+				"trips": trips, "step_kv": stepKV, "empty_kv": emptyKV,
+			})
+		}).WithDynamicAxes(nil, []string{"batch", "", "", ""}, []string{"batch", "", "", ""})
+		defer exec.Finalize()
+
+		for _, tc := range []struct {
+			batch int
+			steps int64
+		}{
+			{batch: 1, steps: 0},
+			{batch: 1, steps: 3},
+			{batch: 2, steps: 2},
+		} {
+			stepData := make([]float32, tc.batch*2*1*3)
+			for i := range stepData {
+				stepData[i] = float32(i + 1)
+			}
+			stepT := tensors.FromFlatDataAndDimensions(stepData, tc.batch, 2, 1, 3)
+			emptyT := tensors.FromFlatDataAndDimensions([]float32{}, tc.batch, 2, 0, 3)
+			outs := exec.MustExec(tc.steps, stepT, emptyT)
+			stepT.FinalizeAll()
+			emptyT.FinalizeAll()
+			require.Equal(t, []int{tc.batch, 2, int(tc.steps), 3}, outs[0].Shape().Dimensions)
+			require.Equal(t, []int{tc.batch, 2, int(tc.steps), 3}, outs[1].Shape().Dimensions)
+			outs[0].FinalizeAll()
+			outs[1].FinalizeAll()
+		}
+	})
+
+	t.Run("unbounded_and_runtime_M_scan_outputs", func(t *testing.T) {
+		// M omitted (""); stops when iter+1 >= stop_at; scan output accumulates dynamically via Concat.
+		body := &protos.GraphProto{
+			Name: "unbounded_scan",
+			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("iter", protos.TensorProto_INT64),
+				makeTensorValueInfo("cond_in", protos.TensorProto_BOOL),
+				makeTensorValueInfo("acc_in", protos.TensorProto_FLOAT, 2),
+			},
+			Output: []*protos.ValueInfoProto{
+				makeTensorValueInfo("cond_out", protos.TensorProto_BOOL),
+				makeTensorValueInfo("acc_out", protos.TensorProto_FLOAT, 2),
+				makeTensorValueInfo("acc_out", protos.TensorProto_FLOAT, 2),
+			},
+			Node: []*protos.NodeProto{
+				makeLoopConstFloat32("step", []int64{2}, 1.0, 10.0),
+				makeLoopConstInt64("one", nil, 1),
+				{OpType: "Add", Input: []string{"acc_in", "step"}, Output: []string{"acc_out"}},
+				{OpType: "Add", Input: []string{"iter", "one"}, Output: []string{"next_iter"}},
+				{OpType: "Less", Input: []string{"next_iter", "stop_at"}, Output: []string{"cond_out"}},
+			},
+		}
+		gProto := &protos.GraphProto{
+			Name: "loop_unbounded_scan",
+			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("acc0", protos.TensorProto_FLOAT, 2),
+				makeTensorValueInfo("stop_at", protos.TensorProto_INT64),
+				makeTensorValueInfo("cond0", protos.TensorProto_BOOL),
+			},
+			Output: []*protos.ValueInfoProto{
+				makeTensorValueInfo("acc_final", protos.TensorProto_FLOAT, 2),
+				makeTensorValueInfo("acc_scan", protos.TensorProto_FLOAT, -1, 2),
+			},
+			Node: []*protos.NodeProto{
+				{
+					OpType: "Loop",
+					Input:  []string{"", "cond0", "acc0"},
+					Output: []string{"acc_final", "acc_scan"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "body", Type: protos.AttributeProto_GRAPH, G: body},
+					},
+				},
+			},
+		}
+		m := parseLoopTestGraph(t, gProto)
+		defer func() { _ = m.Close() }()
+
+		store := model.NewStore()
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, acc0, stopAt, cond0 *Node) []*Node {
+			return m.CallGraph(scope, acc0.Graph(), map[string]*Node{
+				"acc0": acc0, "stop_at": stopAt, "cond0": cond0,
+			})
 		})
-		require.ErrorContains(t, err, "changed shape across iterations")
-		require.ErrorContains(t, err, "issue #161")
+		defer exec.Finalize()
+
+		outs := exec.MustExec([]float32{0, 0}, int64(3), true)
+		require.Equal(t, []float32{3, 30}, outs[0].Value())
+		require.Equal(t, [][]float32{{1, 10}, {2, 20}, {3, 30}}, outs[1].Value())
+		outs[0].FinalizeAll()
+		outs[1].FinalizeAll()
+
+		outsZero := exec.MustExec([]float32{5, 6}, int64(3), false)
+		require.Equal(t, []float32{5, 6}, outsZero[0].Value())
+		require.Equal(t, []int{0, 2}, outsZero[1].Shape().Dimensions)
+		outsZero[0].FinalizeAll()
+		outsZero[1].FinalizeAll()
 	})
 
 	t.Run("pure_scan_no_carried_deps", func(t *testing.T) {

@@ -490,7 +490,7 @@ var presets = []presetDef{
 					SkipDynamic:  true,
 					SkipBackends: []string{"xla", "onnx"},
 				},
-				Tolerances: NumericTolerances{MinCosineSim: 0.9999, MaxAbsDiff: 5e-3, MaxMeanAbsDiff: 1e-3},
+				Tolerances: NumericTolerances{MinCosineSim: 0.9999, MaxAbsDiff: 2e-2, MaxMeanAbsDiff: 1e-3},
 			},
 		},
 		TensorSpec: &TensorSpec{

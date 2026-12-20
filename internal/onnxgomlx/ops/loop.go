@@ -64,10 +64,10 @@ func inferLoopShape(_ *onnxgomlx.Model, node *protos.NodeProto, outputName strin
 
 // convertLoop converts an ONNX Loop node to a GoMLX While loop.
 //
-// Phase 1 supports shape-invariant loop-carried dependencies (including outer-scope
-// captures, optional M / cond, and scan outputs with a statically known trip count M).
-// Growing/changing loop-carried shapes (e.g. autoregressive KV caches) require dynamic-axis
-// While support and return a clear error.
+// Supports shape-invariant and (on backends with HasDynamicShapes) varying-shape
+// loop-carried dependencies (e.g. autoregressive KV caches and growing token histories),
+// outer-scope captures, optional M / cond, and both fixed-trip and dynamic/unbounded
+// scan outputs.
 //
 // See ONNX documentation in:
 // https://onnx.ai/onnx/operators/onnx__Loop.html
@@ -157,13 +157,13 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 		}
 	}
 
+	hasDynShapes := g.Backend().Capabilities().HasDynamicShapes()
+	dynamicScanMode := len(usedScanIndices) > 0 && !hasStaticM
 	var scanElemShapes []shapes.Shape
 	var placeholderTargetShapes map[int]shapes.Shape
-	if len(usedScanIndices) > 0 {
-		if !hasStaticM {
-			exceptions.Panicf("Loop: scan outputs require a statically known trip count M (dynamic/unbounded scan outputs are not yet supported; see issue #161) in %s",
-				onnxgomlx.NodeToString(node))
-		}
+	if dynamicScanMode && !hasDynShapes {
+		exceptions.Panicf("Loop: scan outputs with dynamic/unbounded trip count M require a backend with dynamic shapes support (backend %q does not support dynamic shapes) in %s",
+			g.Backend().Name(), onnxgomlx.NodeToString(node))
 	}
 	if len(usedScanIndices) > 0 || len(writeOnlyPlaceholders) > 0 {
 		scanElemShapes, placeholderTargetShapes = resolveLoopBodyShapes(
@@ -191,16 +191,51 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 		}
 	}
 
+	// Determine the loop-carried parameter shapes for condFn and bodyFn.
+	// On dynamic-shape backends, axes that grow/change across iterations are lifted to
+	// dynamic axes via fixed-point symbolic probing.
+	carriedParamShapes := make([]shapes.Shape, numCarried)
+	for i, v := range loopInitialCarried {
+		carriedParamShapes[i] = v.Shape().Clone()
+	}
+	if hasDynShapes && numCarried > 0 && loopCarriedMayVary(bodyGraph, loopInitialCarried) {
+		var probedScanShapes []shapes.Shape
+		carriedParamShapes, probedScanShapes = resolveLoopVaryingParamShapes(
+			m, scope, g, bodyGraph, loopInitialCarried, convertedOutputs, usedScanIndices)
+		if len(probedScanShapes) == len(usedScanIndices) && len(usedScanIndices) > 0 {
+			scanElemShapes = probedScanShapes
+		}
+	}
+
 	iter0 := Const(g, int64(0))
 	initialState := make([]*Node, 0, 2+numCarried+len(usedScanIndices))
+	stateParamShapes := make([]shapes.Shape, 0, 2+numCarried+len(usedScanIndices))
 	initialState = append(initialState, iter0, cond)
+	stateParamShapes = append(stateParamShapes, iter0.Shape().Clone(), cond.Shape().Clone())
 	initialState = append(initialState, loopInitialCarried...)
+	stateParamShapes = append(stateParamShapes, carriedParamShapes...)
 	for idx := range usedScanIndices {
-		initialState = append(initialState, allocateLoopScanBuffer(g, int(staticM), scanElemShapes[idx], vInitial, convertedOutputs))
+		if dynamicScanMode {
+			buf := allocateLoopScanBuffer(g, 0, scanElemShapes[idx], vInitial, convertedOutputs)
+			initialState = append(initialState, buf)
+			pShape := buf.Shape().Clone()
+			pShape.Dimensions[0] = shapes.DynamicDim
+			if len(pShape.AxisNames) < pShape.Rank() {
+				names := make([]string, pShape.Rank())
+				copy(names, pShape.AxisNames)
+				pShape.AxisNames = names
+			}
+			pShape.AxisNames[0] = shapes.UniqueAxisName("#onnx_loop_scan")
+			stateParamShapes = append(stateParamShapes, pShape)
+		} else {
+			buf := allocateLoopScanBuffer(g, int(staticM), scanElemShapes[idx], vInitial, convertedOutputs)
+			initialState = append(initialState, buf)
+			stateParamShapes = append(stateParamShapes, buf.Shape().Clone())
+		}
 	}
 
 	condFn := NewClosure(g, func(cg *Graph) []*Node {
-		params := makeLoopStateParams(cg, "cond", initialState)
+		params := makeLoopStateParams(cg, "cond", stateParamShapes)
 		iterParam, condParam := params[0], params[1]
 		if tripCount != nil {
 			return []*Node{LogicalAnd(condParam, LessThan(iterParam, tripCount))}
@@ -210,7 +245,7 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 
 	bodyAlwaysTrue := false
 	bodyFn := NewClosure(g, func(bodyG *Graph) []*Node {
-		params := makeLoopStateParams(bodyG, "body", initialState)
+		params := makeLoopStateParams(bodyG, "body", stateParamShapes)
 		iterParam, condParam := params[0], params[1]
 		vParams := params[2 : 2+numCarried]
 		scanBufParams := params[2+numCarried:]
@@ -246,35 +281,45 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 
 		for i := range numCarried {
 			vOut := bodyResults[1+i]
-			expectedShape := loopInitialCarried[i].Shape()
+			expectedShape := carriedParamShapes[i]
 			if !vOut.Shape().Equal(expectedShape) &&
 				vOut.DType() == expectedShape.DType &&
 				!vOut.Shape().IsDynamic() && !expectedShape.IsDynamic() &&
 				vOut.Shape().Size() == 1 && expectedShape.Size() == 1 {
 				vOut = Reshape(vOut, expectedShape.Dimensions...)
 			}
-			if !vOut.Shape().Equal(expectedShape) {
-				exceptions.Panicf("Loop: loop-carried dependency %d (%q -> %q) changed shape across iterations from %s to %s; dynamic/growing-shape Loop state is not yet supported (see issue #161) in %s",
+			if !hasDynShapes {
+				if !vOut.Shape().Equal(expectedShape) {
+					exceptions.Panicf("Loop: loop-carried dependency %d (%q -> %q) changed shape across iterations from %s to %s; dynamic/growing-shape Loop state requires a backend with dynamic shapes support (backend %q does not support dynamic shapes) in %s",
+						i, bodyGraph.Input[2+i].Name, bodyGraph.Output[1+i].Name,
+						expectedShape, vOut.Shape(), g.Backend().Name(), onnxgomlx.NodeToString(node))
+				}
+			} else if !loopShapeCompatible(vOut.Shape(), expectedShape) {
+				exceptions.Panicf("Loop: loop-carried dependency %d (%q -> %q) output shape %s is incompatible with loop state shape %s in %s",
 					i, bodyGraph.Input[2+i].Name, bodyGraph.Output[1+i].Name,
-					expectedShape, vOut.Shape(), onnxgomlx.NodeToString(node))
+					vOut.Shape(), expectedShape, onnxgomlx.NodeToString(node))
 			}
 			nextState = append(nextState, vOut)
 		}
 
 		for idx, k := range usedScanIndices {
 			scanVal := bodyResults[1+numCarried+k]
-			if !scanVal.Shape().Equal(scanElemShapes[idx]) {
+			if !loopShapeCompatible(scanVal.Shape(), scanElemShapes[idx]) {
 				exceptions.Panicf("Loop: scan output %d (%q) shape %s does not match expected element shape %s in %s",
 					k, bodyGraph.Output[1+numCarried+k].Name,
 					scanVal.Shape(), scanElemShapes[idx], onnxgomlx.NodeToString(node))
 			}
 			update := InsertAxes(scanVal, 0)
-			startIndices := make([]*Node, update.Rank())
-			startIndices[0] = iterParam
-			for d := 1; d < len(startIndices); d++ {
-				startIndices[d] = Const(bodyG, int64(0))
+			if dynamicScanMode {
+				nextState = append(nextState, Concatenate([]*Node{scanBufParams[idx], update}, 0))
+			} else {
+				startIndices := make([]*Node, update.Rank())
+				startIndices[0] = iterParam
+				for d := 1; d < len(startIndices); d++ {
+					startIndices[d] = Const(bodyG, int64(0))
+				}
+				nextState = append(nextState, DynamicUpdateSlice(scanBufParams[idx], update, startIndices))
 			}
-			nextState = append(nextState, DynamicUpdateSlice(scanBufParams[idx], update, startIndices))
 		}
 		return nextState
 	})
@@ -286,23 +331,29 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 	copy(outputs, whileResults[2:2+numCarried])
 
 	if len(usedScanIndices) > 0 {
-		fullTrips := staticCond != nil && *staticCond && bodyAlwaysTrue
-		var trimIndices *Node
-		if !fullTrips {
-			if !g.Backend().Capabilities().HasDynamicShapes() {
-				exceptions.Panicf("Loop: scan outputs with data-dependent early exit require a backend with dynamic shapes support (backend %q does not support dynamic shapes) in %s",
-					g.Backend().Name(), onnxgomlx.NodeToString(node))
+		if dynamicScanMode {
+			for idx, k := range usedScanIndices {
+				outputs[numCarried+k] = whileResults[2+numCarried+idx]
 			}
-			dt := g.DynamicDimDType()
-			trimIndices = DynamicIota(g, dt, 0,
-				NamedDynamicDim(shapes.UniqueAxisName("#onnx_loop_scan"), ConvertDType(finalIter, dt)))
-		}
-		for idx, k := range usedScanIndices {
-			buf := whileResults[2+numCarried+idx]
-			if fullTrips {
-				outputs[numCarried+k] = buf
-			} else {
-				outputs[numCarried+k] = ONNXGather(buf, trimIndices, 0)
+		} else {
+			fullTrips := staticCond != nil && *staticCond && bodyAlwaysTrue
+			var trimIndices *Node
+			if !fullTrips {
+				if !hasDynShapes {
+					exceptions.Panicf("Loop: scan outputs with data-dependent early exit require a backend with dynamic shapes support (backend %q does not support dynamic shapes) in %s",
+						g.Backend().Name(), onnxgomlx.NodeToString(node))
+				}
+				dt := g.DynamicDimDType()
+				trimIndices = DynamicIota(g, dt, 0,
+					NamedDynamicDim(shapes.UniqueAxisName("#onnx_loop_scan"), ConvertDType(finalIter, dt)))
+			}
+			for idx, k := range usedScanIndices {
+				buf := whileResults[2+numCarried+idx]
+				if fullTrips {
+					outputs[numCarried+k] = buf
+				} else {
+					outputs[numCarried+k] = ONNXGather(buf, trimIndices, 0)
+				}
 			}
 		}
 	}
@@ -310,12 +361,223 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 	return publishLoopOutputs(node, outputs, convertedOutputs)
 }
 
-func makeLoopStateParams(g *Graph, prefix string, initialState []*Node) []*Node {
-	params := make([]*Node, len(initialState))
-	for i, st := range initialState {
-		params[i] = Parameter(g, fmt.Sprintf("%s_state_%d", prefix, i), st.Shape())
+func makeLoopStateParams(g *Graph, prefix string, stateShapes []shapes.Shape) []*Node {
+	params := make([]*Node, len(stateShapes))
+	for i, s := range stateShapes {
+		params[i] = Parameter(g, fmt.Sprintf("%s_state_%d", prefix, i), s)
 	}
 	return params
+}
+
+func loopShapeCompatible(candidate, param shapes.Shape) bool {
+	if candidate.DType != param.DType || candidate.Rank() != param.Rank() {
+		return false
+	}
+	for d, pDim := range param.Dimensions {
+		if pDim >= 0 && candidate.Dimensions[d] != pDim {
+			return false
+		}
+	}
+	return true
+}
+
+func loopValueInfoDimParam(vi *protos.ValueInfoProto, axis int) string {
+	if vi == nil || vi.Type == nil {
+		return ""
+	}
+	tt, ok := vi.Type.Value.(*protos.TypeProto_TensorType)
+	if !ok || tt.TensorType == nil || tt.TensorType.Shape == nil || axis >= len(tt.TensorType.Shape.Dim) {
+		return ""
+	}
+	if dp, ok := tt.TensorType.Shape.Dim[axis].Value.(*protos.TensorShapeProto_Dimension_DimParam); ok {
+		return dp.DimParam
+	}
+	return ""
+}
+
+// loopCarriedMayVary reports whether any loop-carried dependency has ONNX ValueInfoProto
+// metadata suggesting its shape might change across iterations (missing/dynamic/differing dims).
+func loopCarriedMayVary(bodyGraph *protos.GraphProto, loopInitialCarried []*Node) bool {
+	for i, initN := range loopInitialCarried {
+		inShape := onnxgomlx.ShapeFromValueInfo(bodyGraph.Input[2+i])
+		outShape := onnxgomlx.ShapeFromValueInfo(bodyGraph.Output[1+i])
+		if onnxgomlx.IsShapeUnknown(inShape) || onnxgomlx.IsShapeUnknown(outShape) {
+			return true
+		}
+		if inShape.IsDynamic() || outShape.IsDynamic() {
+			return true
+		}
+		if !inShape.Equal(initN.Shape()) || !outShape.Equal(initN.Shape()) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveLoopVaryingParamShapes performs a fixed-point symbolic probe of bodyGraph to find
+// the minimal set of loop-carried axes that vary across iterations, lifting only those axes
+// to dynamic dimensions (and sharing axis names across slots with identical symbolic DimParam
+// and initial dimension, such as multi-layer KV caches).
+func resolveLoopVaryingParamShapes(
+	m *onnxgomlx.Model,
+	scope *model.Scope,
+	parentG *Graph,
+	bodyGraph *protos.GraphProto,
+	loopInitialCarried []*Node,
+	convertedOutputs map[string]*Node,
+	usedScanIndices []int,
+) ([]shapes.Shape, []shapes.Shape) {
+	numCarried := len(loopInitialCarried)
+	paramShapes := make([]shapes.Shape, numCarried)
+	for i, v := range loopInitialCarried {
+		paramShapes[i] = v.Shape().Clone()
+	}
+
+	type sharedKey struct {
+		dimParam string
+		initDim  int
+	}
+	sharedAxes := make(map[sharedKey]string)
+
+	liftAxis := func(i, d int) bool {
+		if paramShapes[i].Dimensions[d] == shapes.DynamicDim {
+			return false
+		}
+		initDim := loopInitialCarried[i].Shape().Dimensions[d]
+		dimParam := loopValueInfoDimParam(bodyGraph.Input[2+i], d)
+		var axisName string
+		if dimParam != "" {
+			key := sharedKey{dimParam: dimParam, initDim: initDim}
+			var ok bool
+			axisName, ok = sharedAxes[key]
+			if !ok {
+				axisName = shapes.UniqueAxisName("#onnx_loop_" + dimParam)
+				sharedAxes[key] = axisName
+			}
+		} else {
+			axisName = shapes.UniqueAxisName("#onnx_loop_state")
+		}
+		s := paramShapes[i]
+		s.Dimensions[d] = shapes.DynamicDim
+		if len(s.AxisNames) < s.Rank() {
+			names := make([]string, s.Rank())
+			copy(names, s.AxisNames)
+			s.AxisNames = names
+		}
+		s.AxisNames[d] = axisName
+		paramShapes[i] = s
+		return true
+	}
+
+	// Pre-lift axes that start at size 0 and declare a symbolic dynamic dimension in
+	// bodyGraph.Input (e.g. empty KV caches [batch, heads, 0, head_dim] with past=?).
+	// Do NOT pre-lift non-zero static dims based on DimParam name differences alone
+	// (e.g. paddle2onnx gives every tensor a unique DynamicDimension.N even for
+	// invariant static batch dimensions); let the round-0 probe detect actual changes.
+	for i := range numCarried {
+		s := paramShapes[i]
+		inVI := bodyGraph.Input[2+i]
+		for d := range s.Rank() {
+			if s.Dimensions[d] == 0 && loopValueInfoDimParam(inVI, d) != "" {
+				liftAxis(i, d)
+			}
+		}
+	}
+
+	freeRefs := onnxgomlx.CollectSubGraphFreeRefs(bodyGraph)
+	var lastScanShapes []shapes.Shape
+
+	for round := range 4 {
+		var bodyOutShapes []shapes.Shape
+		probeErr := exceptions.TryCatch[error](func() {
+			probeG := NewGraph(parentG.Backend(), fmt.Sprintf("onnx_loop_varying_probe_%d", round))
+			defer probeG.Finalize()
+
+			probeOutputs := make(map[string]*Node)
+			for idx, name := range freeRefs {
+				orig, ok := convertedOutputs[name]
+				if !ok || orig == nil {
+					continue
+				}
+				if orig.Type() == NodeTypeConstant {
+					if cVal := orig.ConstantValue(); cVal != nil {
+						probeOutputs[name] = Const(probeG, cVal)
+						continue
+					}
+				}
+				probeOutputs[name] = Parameter(probeG, fmt.Sprintf("capture_%d", idx), orig.Shape())
+			}
+			iterParam := Parameter(probeG, "iter", shapes.Make(dtypes.Int64))
+			condParam := Parameter(probeG, "cond", shapes.Make(dtypes.Bool))
+			if name := bodyGraph.Input[0].Name; name != "" {
+				probeOutputs[name] = matchLoopScalarInputRank(iterParam, bodyGraph.Input[0])
+			}
+			if name := bodyGraph.Input[1].Name; name != "" {
+				probeOutputs[name] = matchLoopScalarInputRank(condParam, bodyGraph.Input[1])
+			}
+			for i, ps := range paramShapes {
+				if name := bodyGraph.Input[2+i].Name; name != "" {
+					probeOutputs[name] = Parameter(probeG, fmt.Sprintf("v_%d", i), ps)
+				}
+			}
+
+			bodyResults := m.ConvertSubGraph(scope, probeG, bodyGraph, probeOutputs)
+			if len(usedScanIndices) > 0 {
+				lastScanShapes = make([]shapes.Shape, len(usedScanIndices))
+				for idx, k := range usedScanIndices {
+					lastScanShapes[idx] = bodyResults[1+numCarried+k].Shape().Clone()
+				}
+			}
+			bodyOutShapes = make([]shapes.Shape, numCarried)
+			for i := range numCarried {
+				bodyOutShapes[i] = bodyResults[1+i].Shape().Clone()
+			}
+		})
+		if probeErr != nil {
+			// If probing failed before all declared dynamic input axes were lifted,
+			// lift any remaining declared dynamic input axes and retry.
+			lifted := false
+			for i := range numCarried {
+				inS := onnxgomlx.ShapeFromValueInfo(bodyGraph.Input[2+i])
+				if onnxgomlx.IsShapeUnknown(inS) || inS.Rank() != paramShapes[i].Rank() {
+					continue
+				}
+				for d, dim := range inS.Dimensions {
+					if dim == shapes.DynamicDim && paramShapes[i].Dimensions[d] >= 0 {
+						if liftAxis(i, d) {
+							lifted = true
+						}
+					}
+				}
+			}
+			if lifted {
+				continue
+			}
+			// Cannot lift further; let the main body build report the real error.
+			break
+		}
+
+		changed := false
+		for i := range numCarried {
+			outS := bodyOutShapes[i]
+			pS := paramShapes[i]
+			if outS.DType != pS.DType || outS.Rank() != pS.Rank() {
+				continue
+			}
+			for d, pDim := range pS.Dimensions {
+				if pDim >= 0 && outS.Dimensions[d] != pDim {
+					if liftAxis(i, d) {
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+
+	return paramShapes, lastScanShapes
 }
 
 func normalizeLoopScalarInt64(n *Node, node *protos.NodeProto) *Node {

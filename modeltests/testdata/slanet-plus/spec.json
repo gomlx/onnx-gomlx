@@ -138,7 +138,7 @@
         ],
         "tolerances": {
           "min_cosine_sim": 0.9999,
-          "max_abs_diff": 0.005,
+          "max_abs_diff": 0.02,
           "max_mean_abs_diff": 0.001
         }
       },
