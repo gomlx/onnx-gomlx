@@ -25,7 +25,7 @@ Always pass `-p=1` so tests run sequentially for accurate peak RSS measurements 
 # Default go test skips modeltests:
 go test ./modeltests
 
-# Run all 15 ONNX models (17 variants) on the default backend (GOMLX_BACKEND):
+# Run all 17 ONNX models (19 variants) on the default backend (GOMLX_BACKEND):
 GOEXPERIMENT=simd go test -v -p=1 ./modeltests -modeltests
 
 # Multi-backend matrix (add -tags=onnx to include the compute-onnx ORT backend):
@@ -74,6 +74,7 @@ All golden files were generated directly with ONNX Runtime (`libonnxruntime` CPU
 | `inception-v3` | `default` | `tensor` | `small` | Yes | NHWC 2D CNN (`[B, 299, 299, 3] -> [B, 5]`) |
 | `paddleocr-textline-cls` | `default` | `tensor` | `small` | Yes | PaddleOCR PP-LCNet_x1_0 NCHW 2D CNN (`[B, 3, 80, 160] -> [B, 2]`), opset 7 attribute-style `Slice` + argmax check |
 | `slanet-plus` | `default` | `tensor` | `small` | Static inputs (`Resize` `sizes`; dynamic post-loop `Slice`) | ModelScope (`ms://RapidAI/RapidTable`) PaddleOCR SLANet-plus table structure recognition (`[B, 3, 488, 488]` -> `[B, T, 8]` + `[B, T, 50]`), opset 14 fixed-shape `Loop` (235-node GRU/attention body) + `Metadata` vocabulary |
+| `pp-formulanet-plus-m` | `default` | `tensor` | `medium` | Static batch inputs; dynamic varying-shape autoregressive `Loop` | MinerU (`opendatalab/MinerU-4_models_onnx`) PP-FormulaNet_plus-M formula OCR (`[B, 1, 384, 384]` -> `[B, L]` `Int64` token IDs), opset 17 varying-shape `Loop` (1064-node MBart decoder with growing KV caches and mixed-length batched EOS padding) |
 | `dino-vits16` | `default` | `tensor` | `small` | Yes | DINO Vision Transformer (`Conv` patch embed, `Resize` pos-embed, LayerNorm, Attention) |
 | `segformer-b0` | `default` | `tensor` | `small` | Static only (`Resize` `sizes`) | SegFormer hierarchical ViT + MLP segmentation decoder |
 | `wav2vec2-base-q4` | `q4` | `tensor` | `small` | Yes | 4-bit quantized speech recognition (`com.microsoft::MatMulNBits` + 1D `Conv` + GroupNorm) |
@@ -107,7 +108,7 @@ For models whose output tensors exceed 65,536 elements (such as `dino-vits16` `[
 1. A deterministic strided sample (`sample_stride` chosen so `<= 4,096` floats / `<= 16 KiB` are stored in `.f32`), **plus**
 2. Full-tensor global summary statistics (`min`, `max`, `mean`, `l2_norm`) in `spec.json`, verified against every element produced by GoMLX.
 
-This keeps all 15 models' golden `testdata/` under ~600 KiB total while preserving strict numerical verification.
+This keeps all 17 models' golden `testdata/` under ~600 KiB total while preserving strict numerical verification.
 
 ---
 

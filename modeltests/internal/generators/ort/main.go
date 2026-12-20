@@ -513,6 +513,41 @@ var presets = []presetDef{
 		},
 	},
 	{
+		Name:     "pp-formulanet-plus-m",
+		Family:   "tensor",
+		RepoID:   "opendatalab/MinerU-4_models_onnx",
+		SizeTier: "medium",
+		Tags:     []string{"vision", "ocr", "formula", "loop", "fp32", "mineru"},
+		Variants: []presetVariant{
+			{
+				Name:     "default",
+				ONNXFile: "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx",
+				ModelOptions: &ModelOptions{
+					SkipDynamic:  true,
+					SkipBackends: []string{"xla", "onnx"},
+				},
+			},
+		},
+		TensorSpec: &TensorSpec{
+			Cases: []TensorCase{
+				{
+					Name: "batch1_384",
+					Seed: 701,
+					Inputs: []TensorInputSpec{
+						{Name: "encoder/image", DType: "float32", Shape: []int{1, 1, 384, 384}, Dist: "formula_384"},
+					},
+				},
+				{
+					Name: "batch2_384",
+					Seed: 702,
+					Inputs: []TensorInputSpec{
+						{Name: "encoder/image", DType: "float32", Shape: []int{2, 1, 384, 384}, Dist: "formula_384"},
+					},
+				},
+			},
+		},
+	},
+	{
 		Name:     "dino-vits16",
 		Family:   "tensor",
 		RepoID:   "Xenova/dino-vits16",
@@ -1391,8 +1426,61 @@ func fillFloat32(data []float32, dist string, scale float64, rng *rand.Rand) {
 			s := samples[r%len(samples)]
 			copy(data[r*4:], s[:])
 		}
+	case "formula_384":
+		fillFormula384(data)
 	default:
 		panic(fmt.Sprintf("unknown input distribution %q", dist))
+	}
+}
+
+// fillFormula384 renders deterministic 384x384 grayscale math-formula images (+1 background, -1 ink)
+// so autoregressive formula OCR models (e.g., PP-FormulaNet_plus-M) terminate cleanly with EOS in a
+// realistic number of decoding steps. Alternating batch slots render a fraction "(1+x)/(2+y)" (~24
+// tokens) and a horizontal bar (~4 tokens) to exercise mixed-length batched EOS padding.
+// MUST stay bit-identical to modeltests/tensor_test.go's fillFormula384.
+func fillFormula384(data []float32) {
+	const w, h = 384, 384
+	const imgSize = w * h
+	drawRect := func(img []float32, x0, y0, x1, y1 int) {
+		for y := max(0, y0); y < min(h, y1); y++ {
+			for x := max(0, x0); x < min(w, x1); x++ {
+				img[y*w+x] = -1.0
+			}
+		}
+	}
+	glyphs := map[rune][7]string{
+		'1': {"..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."},
+		'2': {".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"},
+		'+': {".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."},
+		'x': {".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#"},
+		'y': {".....", ".....", "#...#", "#...#", ".####", "....#", ".###."},
+	}
+	drawGlyph := func(img []float32, ox, oy, px int, ch rune) {
+		for r, row := range glyphs[ch] {
+			for c := range len(row) {
+				if row[c] == '#' {
+					drawRect(img, ox+c*px, oy+r*px, ox+(c+1)*px, oy+(r+1)*px)
+				}
+			}
+		}
+	}
+	for b := 0; (b+1)*imgSize <= len(data); b++ {
+		img := data[b*imgSize : (b+1)*imgSize]
+		for i := range img {
+			img[i] = 1.0
+		}
+		if b%2 == 0 {
+			const px = 7
+			for i, ch := range "1+x" {
+				drawGlyph(img, 120+i*6*px, 110, px, ch)
+			}
+			drawRect(img, 100, 185, 284, 194)
+			for i, ch := range "2+y" {
+				drawGlyph(img, 120+i*6*px, 215, px, ch)
+			}
+		} else {
+			drawRect(img, 120, 180, 264, 204)
+		}
 	}
 }
 
