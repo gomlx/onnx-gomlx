@@ -3,6 +3,8 @@
 ## Unreleased
 
 - 2026/12/20:
+  - `internal/onnxgomlx`, `internal/onnxgomlx/fusion`:
+    - Enabled ONNX pattern fusion inside `Loop` and `If` subgraph bodies (`Model.SubGraphFusions` in `onnxgomlx.go`, `fusion.go`, `graph.go`, `variables.go`, `fusion/subgraph_test.go`): recursively detects non-overlapping fusions (`QKVDense`, `DenseGelu`, `LayerNorm`, `SDPA`, etc.) on nested subgraphs with shadowing/output-consumer guards, promotes synthesized `__fused_wQKV_*` initializers to the root graph (retaining them in `FreeUnusedVariables`), captures fusion external inputs in `PrepareSubGraphCaptures`, and dispatches fused builders in `ConvertSubGraph` (reduces `PP-FormulaNet_plus-M` executed op dispatches by `-10,085` / `-8.0%` sum-of-ops and speeds up both `go` and `cuda`).
   - `internal/onnxgomlx`:
     - Added `PrepareSubGraphCaptures` and `CollectSubGraphFreeRefs` (`graph.go`) so outer-scope nodes and model-level initializers referenced by `If`/`Loop` subgraphs are resolved in the enclosing graph and captured by GoMLX closures (preserving `model.Variable` identity and avoiding per-iteration recomputation). Fixed duplicate `savedVariables` overwrite and added `subGraphProto.Input` shadowing cleanup in `ConvertSubGraph`, prevented empty `node.Output[0]` from polluting `convertedOutputs[""]` in `ConvertNode`, and updated `FreeUnusedVariables` (`variables.go`) to scan nested control-flow subgraphs.
     - Added `InspectSliceFromShape` (`materialize.go`, `ops/slice.go`) mirroring `InspectGatherFromShape` so `Slice(Shape(x), ...)` extracting static dimensions from partially dynamic tensors materializes as a compile-time constant (needed by Paddle SLANet-plus's `Slice(Shape(Slice(x))) -> Concat -> Tile`).

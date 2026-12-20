@@ -308,8 +308,61 @@ func (m *Model) PrepareSubGraphCaptures(scope *model.Scope, parentG *Graph, subG
 	if subGraphProto == nil {
 		return
 	}
+	refs := CollectSubGraphFreeRefs(subGraphProto)
+	// Also capture external inputs of any detected subgraph fusions (e.g. QKVDense's
+	// synthesized __fused_wQKV_* initializers, which do not appear in raw ONNX Node.Input).
+	if len(m.SubGraphFusions) > 0 {
+		refSet := sets.MakeWith(refs...)
+		var collectFusionRefs func(sg *protos.GraphProto)
+		collectFusionRefs = func(sg *protos.GraphProto) {
+			if sg == nil {
+				return
+			}
+			localDefs := sets.Make[string]()
+			for _, in := range sg.Input {
+				if in != nil && in.Name != "" {
+					localDefs.Insert(in.Name)
+				}
+			}
+			for _, init := range sg.Initializer {
+				if init != nil && init.Name != "" {
+					localDefs.Insert(init.Name)
+				}
+			}
+			for _, node := range sg.Node {
+				for _, out := range node.Output {
+					if out != "" {
+						localDefs.Insert(out)
+					}
+				}
+			}
+			if subFusions := m.SubGraphFusions[sg]; len(subFusions) > 0 {
+				for _, cand := range subFusions {
+					for _, inName := range cand.ExternalInputs() {
+						if inName != "" && !localDefs.Has(inName) && !refSet.Has(inName) {
+							refSet.Insert(inName)
+							refs = append(refs, inName)
+						}
+					}
+				}
+			}
+			for _, node := range sg.Node {
+				for _, attr := range node.Attribute {
+					if attr.G != nil {
+						collectFusionRefs(attr.G)
+					}
+					for _, cg := range attr.Graphs {
+						if cg != nil {
+							collectFusionRefs(cg)
+						}
+					}
+				}
+			}
+		}
+		collectFusionRefs(subGraphProto)
+	}
 	var reader onnx.ExternalDataReader
-	for _, name := range CollectSubGraphFreeRefs(subGraphProto) {
+	for _, name := range refs {
 		if _, found := parentConvertedOutputs[name]; found {
 			continue
 		}
@@ -444,6 +497,11 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 		}
 	}()
 
+	var subFusions map[string]FusionCandidate
+	if m.SubGraphFusions != nil {
+		subFusions = m.SubGraphFusions[subGraphProto]
+	}
+
 	// Recursive helper to convert a node output within the sub-graph
 	var convertSubGraphOutput func(outputName string)
 	convertSubGraphOutput = func(outputName string) {
@@ -454,6 +512,22 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 
 		// Already converted?
 		if _, found := localConvertedOutputs[outputName]; found {
+			return
+		}
+
+		// Check if this output belongs to a detected subgraph fusion group.
+		if cand := subFusions[outputName]; cand != nil {
+			for _, inputName := range cand.ExternalInputs() {
+				convertSubGraphOutput(inputName)
+			}
+			if g.AnnotationsEnabled() {
+				tag := "fusion/" + cand.Name()
+				if outs := cand.OutputNames(); len(outs) > 0 && outs[0] != "" {
+					tag = outs[0]
+				}
+				defer g.PushAnnotationScope(tag, map[string]string{"onnx_fusion": cand.Name()})()
+			}
+			cand.Emit(scope, g, localConvertedOutputs)
 			return
 		}
 

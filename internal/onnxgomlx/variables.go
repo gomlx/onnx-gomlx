@@ -78,10 +78,17 @@ func (m *Model) FreeUnusedVariables() {
 	}
 	collectGraphRefs(m.Proto.Graph)
 
-	// Also keep initializers referenced by fusion external inputs.
+	// Also keep initializers referenced by fusion external inputs (main graph and subgraphs).
 	for _, cand := range m.DetectedFusions {
 		for _, name := range cand.ExternalInputs() {
 			referenced[name] = true
+		}
+	}
+	for _, subFusions := range m.SubGraphFusions {
+		for _, cand := range subFusions {
+			for _, name := range cand.ExternalInputs() {
+				referenced[name] = true
+			}
 		}
 	}
 

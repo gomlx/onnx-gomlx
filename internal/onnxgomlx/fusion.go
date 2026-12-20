@@ -3,6 +3,8 @@ package onnxgomlx
 import (
 	"sort"
 
+	"github.com/gomlx/compute-onnx/support/protos"
+	"github.com/gomlx/compute/support/sets"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgraph"
@@ -39,11 +41,21 @@ func RegisterFusionDetector(d FusionDetector) {
 	registeredDetectors = append(registeredDetectors, d)
 }
 
-// detectFusionPatterns runs all registered detectors, sorts candidates by score descending,
-// then greedily selects non-overlapping fusions, populating m.detectedFusions.
+// detectFusionPatterns runs all registered detectors on the main graph and all
+// nested control-flow subgraphs (Loop/If), sorting candidates by score descending
+// and greedily selecting non-overlapping fusions.
 func (m *Model) detectFusionPatterns() {
-	m.Consumers = onnxgraph.BuildConsumerMap(m.Proto.Graph)
-	m.DetectedFusions = make(map[string]FusionCandidate)
+	rootGraph := m.Proto.Graph
+	m.Consumers = onnxgraph.BuildConsumerMap(rootGraph)
+	m.DetectedFusions = m.selectNonOverlappingFusions(rootGraph)
+	m.SubGraphFusions = make(map[*protos.GraphProto]map[string]FusionCandidate)
+	m.detectNestedSubGraphFusions(rootGraph, rootGraph)
+	// Restore main-graph consumers map after scanning subgraphs.
+	m.Consumers = onnxgraph.BuildConsumerMap(rootGraph)
+}
+
+func (m *Model) selectNonOverlappingFusions(graphProto *protos.GraphProto) map[string]FusionCandidate {
+	selected := make(map[string]FusionCandidate)
 
 	// Collect all candidates from all detectors.
 	var allCandidates []FusionCandidate
@@ -61,7 +73,7 @@ func (m *Model) detectFusionPatterns() {
 	// Fusion implementations use trailing-axis broadcasting. Reserve legacy nodes
 	// whose explicit alignment cannot be proven equivalent.
 	if m.GetOpsetVersion(7) < 7 {
-		for _, node := range m.Proto.Graph.Node {
+		for _, node := range graphProto.Node {
 			if GetIntAttrOr(node, "broadcast", 0) != 1 || GetNodeAttr(node, "axis", false) == nil || len(node.Input) != 2 {
 				continue
 			}
@@ -98,11 +110,147 @@ func (m *Model) detectFusionPatterns() {
 		// Claim all outputs and internals.
 		for _, name := range cand.OutputNames() {
 			claimed[name] = true
-			m.DetectedFusions[name] = cand
+			selected[name] = cand
 		}
 		for name := range cand.InternalOutputs() {
 			claimed[name] = true
 		}
+	}
+	return selected
+}
+
+func (m *Model) detectNestedSubGraphFusions(rootGraph, parentGraph *protos.GraphProto) {
+	if parentGraph == nil {
+		return
+	}
+	for _, node := range parentGraph.Node {
+		for _, attr := range node.Attribute {
+			if attr.G != nil {
+				m.detectSubGraphFusions(rootGraph, attr.G)
+			}
+			for _, cg := range attr.Graphs {
+				if cg != nil {
+					m.detectSubGraphFusions(rootGraph, cg)
+				}
+			}
+		}
+	}
+}
+
+func (m *Model) detectSubGraphFusions(rootGraph, subGraphProto *protos.GraphProto) {
+	origGraph := m.Proto.Graph
+	origConsumers := m.Consumers
+
+	savedVariables := make(map[string]*protos.TensorProto)
+	savedNodes := make(map[string]*protos.NodeProto)
+	addedVariables := make([]string, 0, len(subGraphProto.Initializer))
+	addedNodes := make([]string, 0, len(subGraphProto.Node))
+	shadowedInputs := sets.Make[string]()
+
+	// Hide outer definitions shadowed by subgraph inputs.
+	for _, in := range subGraphProto.Input {
+		if in == nil || in.Name == "" {
+			continue
+		}
+		shadowedInputs.Insert(in.Name)
+		if orig, ok := m.VariableNameToValue[in.Name]; ok {
+			savedVariables[in.Name] = orig
+			delete(m.VariableNameToValue, in.Name)
+		}
+		if orig, ok := m.NodeOutputToNode[in.Name]; ok {
+			savedNodes[in.Name] = orig
+			delete(m.NodeOutputToNode, in.Name)
+		}
+	}
+
+	// Expose subgraph initializers and node outputs to detectors.
+	for _, init := range subGraphProto.Initializer {
+		if init == nil || init.Name == "" {
+			continue
+		}
+		if _, alreadySaved := savedVariables[init.Name]; !alreadySaved {
+			if orig, ok := m.VariableNameToValue[init.Name]; ok {
+				savedVariables[init.Name] = orig
+			} else {
+				addedVariables = append(addedVariables, init.Name)
+			}
+		}
+		m.VariableNameToValue[init.Name] = init
+	}
+	for _, node := range subGraphProto.Node {
+		for _, outName := range node.Output {
+			if outName == "" {
+				continue
+			}
+			if _, alreadySaved := savedNodes[outName]; !alreadySaved {
+				if orig, ok := m.NodeOutputToNode[outName]; ok {
+					savedNodes[outName] = orig
+				} else {
+					addedNodes = append(addedNodes, outName)
+				}
+			}
+			m.NodeOutputToNode[outName] = node
+		}
+	}
+
+	// Build subgraph consumer map and mark subgraph outputs as externally consumed
+	// so fusions never swallow a subgraph output as an internal-only intermediate.
+	subConsumers := onnxgraph.BuildConsumerMap(subGraphProto)
+	outSentinel := &protos.NodeProto{OpType: "__subgraph_output"}
+	for _, out := range subGraphProto.Output {
+		if out != nil && out.Name != "" {
+			subConsumers[out.Name] = append(subConsumers[out.Name], outSentinel)
+		}
+	}
+
+	origInitLen := len(subGraphProto.Initializer)
+	m.Proto.Graph = subGraphProto
+	m.Consumers = subConsumers
+
+	selected := m.selectNonOverlappingFusions(subGraphProto)
+	if len(selected) > 0 {
+		m.SubGraphFusions[subGraphProto] = selected
+	}
+
+	// Promote any newly synthesized fusion initializers (e.g. QKVDense's __fused_wQKV_*)
+	// from subGraphProto.Initializer to rootGraph.Initializer so VariablesToScope exports
+	// them as model variables and PrepareSubGraphCaptures captures them once in the parent graph.
+	if len(subGraphProto.Initializer) > origInitLen {
+		usedBySelected := sets.Make[string]()
+		for _, cand := range selected {
+			for _, inName := range cand.ExternalInputs() {
+				usedBySelected.Insert(inName)
+			}
+		}
+		synthesized := subGraphProto.Initializer[origInitLen:]
+		subGraphProto.Initializer = subGraphProto.Initializer[:origInitLen]
+		for _, init := range synthesized {
+			if usedBySelected.Has(init.Name) {
+				rootGraph.Initializer = append(rootGraph.Initializer, init)
+				// Keep in m.VariableNameToValue across cleanup.
+			} else {
+				delete(m.VariableNameToValue, init.Name)
+			}
+		}
+	}
+
+	// Recurse into any nested control-flow subgraphs before restoring outer maps.
+	m.detectNestedSubGraphFusions(rootGraph, subGraphProto)
+
+	// Restore outer graph state.
+	m.Proto.Graph = origGraph
+	m.Consumers = origConsumers
+	for _, name := range addedVariables {
+		delete(m.VariableNameToValue, name)
+	}
+	for name, orig := range savedVariables {
+		m.VariableNameToValue[name] = orig
+	}
+	for _, name := range addedNodes {
+		delete(m.NodeOutputToNode, name)
+	}
+	for name, orig := range savedNodes {
+		m.NodeOutputToNode[name] = orig
 	}
 }
 
@@ -144,6 +292,7 @@ func (m *Model) isFusionGroupOutput(nodeOutputName string) FusionCandidate {
 // DisableFusion clears all detected fusions, forcing normal (unfused) conversion.
 func (m *Model) DisableFusion() {
 	m.DetectedFusions = nil
+	m.SubGraphFusions = nil
 }
 
 // IsConstant checks if a name refers to a constant (initializer or Constant node output).
