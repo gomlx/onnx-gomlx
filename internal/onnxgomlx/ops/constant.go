@@ -101,13 +101,13 @@ func convertConstantOfShape(ctx *onnxgomlx.OpContext) *Node {
 	}
 	dimsT, err := m.MaterializeConstantExpression(node.Input[0], convertedOutputs)
 	if err != nil {
-		knownDims, isKnown := reshapeTargetStaticDims(m, convertedOutputs, node.Input[0], dimsN.Shape().Dim(0))
-		return onnxgomlx.RuntimeConstantOfShape(valueN, dimsN, knownDims, isKnown)
+		infos := analyzeReshapeTarget(m, convertedOutputs, node.Input[0], dimsN.Shape().Dim(0))
+		return runtimeConstantOfShapeWithInfos(valueN, dimsN, infos)
 	}
 	dims := onnxgomlx.TensorToInts(dimsT)
 	if slices.ContainsFunc(dims, func(d int) bool { return d < 0 }) {
-		knownDims, isKnown := reshapeTargetStaticDims(m, convertedOutputs, node.Input[0], dimsN.Shape().Dim(0))
-		return onnxgomlx.RuntimeConstantOfShape(valueN, dimsN, knownDims, isKnown)
+		infos := analyzeReshapeTarget(m, convertedOutputs, node.Input[0], dimsN.Shape().Dim(0))
+		return runtimeConstantOfShapeWithInfos(valueN, dimsN, infos)
 	}
 	return BroadcastToDims(valueN, dims...)
 }

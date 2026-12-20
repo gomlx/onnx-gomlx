@@ -16,6 +16,7 @@ import (
 	"github.com/gomlx/gomlx/ml/model"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestDynamicRuntimeBroadcastAndMatMul(t *testing.T) {
@@ -385,4 +386,159 @@ func TestDynamicGridSampleBatchAlignment(t *testing.T) {
 		defer bad.FinalizeAll()
 	})
 	require.Error(t, err)
+}
+
+func TestSymbolicShapeReshapeExpandConstantOfShape(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+
+	// Build a mini ONNX graph exercising all four Step 4 symbolic-shape patterns on dynamic ["batch", "seq", 8]:
+	//  1. Reshape(x, Concat(Unsqueeze(Gather(Shape(x), 0)), Unsqueeze(Gather(Shape(x), 1)), 2, 4))
+	//     -> preserves "batch" and "seq" without emitting -1-inference ops (ReduceProduct/Div/Max).
+	//  2. Sibling scaled Reshapes Q & K: [batch*2, -1, 4] -> both get "#onnx_scaled_2_batch" and preserve "seq",
+	//     so MatMul(Q, K^T) requires zero DynamicBroadcastInDim.
+	//  3. ConstantOfShape(Concat(Unsqueeze(Gather(Shape(x), 0)), 2, 0, 4)) -> preserves "batch".
+	//  4. PyTorch Expand(-1) idiom: Expand(pos, Where(Equal([batch, -1], [-1, -1]), [1, 1], [batch, -1])) -> ["batch", 1].
+	constI64 := func(name string, dims []int64, vals ...int64) *protos.TensorProto {
+		return &protos.TensorProto{
+			Name:      name,
+			Dims:      dims,
+			DataType:  int32(protos.TensorProto_INT64),
+			Int64Data: vals,
+		}
+	}
+	makeDynVI := func(name string, dt protos.TensorProto_DataType, dims []int64, params []string) *protos.ValueInfoProto {
+		d := make([]*protos.TensorShapeProto_Dimension, len(dims))
+		for i, v := range dims {
+			if v < 0 {
+				d[i] = &protos.TensorShapeProto_Dimension{Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: params[i]}}
+			} else {
+				d[i] = &protos.TensorShapeProto_Dimension{Value: &protos.TensorShapeProto_Dimension_DimValue{DimValue: v}}
+			}
+		}
+		return &protos.ValueInfoProto{
+			Name: name,
+			Type: &protos.TypeProto{Value: &protos.TypeProto_TensorType{TensorType: &protos.TypeProto_Tensor{
+				ElemType: int32(dt),
+				Shape:    &protos.TensorShapeProto{Dim: d},
+			}}},
+		}
+	}
+
+	graphProto := &protos.GraphProto{
+		Name: "symbolic_reshape_test",
+		Input: []*protos.ValueInfoProto{
+			makeDynVI("x", protos.TensorProto_FLOAT, []int64{-1, -1, 8}, []string{"batch", "seq", ""}),
+		},
+		Output: []*protos.ValueInfoProto{
+			makeDynVI("q_4d", protos.TensorProto_FLOAT, []int64{-1, -1, 2, 4}, []string{"batch", "seq", "", ""}),
+			makeDynVI("attn", protos.TensorProto_FLOAT, []int64{-1, -1, -1}, []string{"bh", "seq", "seq"}),
+			makeDynVI("kv_init", protos.TensorProto_FLOAT, []int64{-1, 2, 0, 4}, []string{"batch", "", "", ""}),
+			makeDynVI("pos_exp", protos.TensorProto_FLOAT, []int64{-1, 1}, []string{"batch", ""}),
+		},
+		Initializer: []*protos.TensorProto{
+			constI64("c0", []int64{}, 0),
+			constI64("c1", []int64{}, 1),
+			constI64("c2", []int64{}, 2),
+			constI64("c0_1d", []int64{1}, 0),
+			constI64("c1_1d", []int64{1}, 1),
+			constI64("c2_1d", []int64{1}, 2),
+			constI64("c4_1d", []int64{1}, 4),
+			constI64("cm1_1d", []int64{1}, -1),
+			constI64("c_neg1_2", []int64{2}, -1, -1),
+			constI64("c_ones_2", []int64{2}, 1, 1),
+			{
+				Name:      "pos_val",
+				Dims:      []int64{1, 1},
+				DataType:  int32(protos.TensorProto_FLOAT),
+				FloatData: []float32{7.0},
+			},
+		},
+		Node: []*protos.NodeProto{
+			{OpType: "Shape", Input: []string{"x"}, Output: []string{"x_shape"}},
+			{OpType: "Gather", Input: []string{"x_shape", "c0"}, Output: []string{"b_dim"}},
+			{OpType: "Gather", Input: []string{"x_shape", "c1"}, Output: []string{"s_dim"}},
+			{OpType: "Unsqueeze", Input: []string{"b_dim", "c0_1d"}, Output: []string{"b_1d"}},
+			{OpType: "Unsqueeze", Input: []string{"s_dim", "c0_1d"}, Output: []string{"s_1d"}},
+			// 1) Reshape to [batch, seq, 2, 4]
+			{OpType: "Concat", Input: []string{"b_1d", "s_1d", "c2_1d", "c4_1d"}, Output: []string{"sh_4d"}, Attribute: []*protos.AttributeProto{intAttr("axis", 0)}},
+			{OpType: "Reshape", Input: []string{"x", "sh_4d"}, Output: []string{"q_4d"}},
+			// 2) Transpose to [batch, 2, seq, 4] and Reshape Q & K to [batch*2, -1, 4], then Q @ K^T
+			{OpType: "Transpose", Input: []string{"q_4d"}, Output: []string{"q_bhsd"}, Attribute: []*protos.AttributeProto{{Name: "perm", Type: protos.AttributeProto_INTS, Ints: []int64{0, 2, 1, 3}}}},
+			{OpType: "Mul", Input: []string{"b_dim", "c2"}, Output: []string{"b2_dim"}},
+			{OpType: "Unsqueeze", Input: []string{"b2_dim", "c0_1d"}, Output: []string{"b2_1d"}},
+			{OpType: "Concat", Input: []string{"b2_1d", "cm1_1d", "c4_1d"}, Output: []string{"sh_3d"}, Attribute: []*protos.AttributeProto{intAttr("axis", 0)}},
+			{OpType: "Reshape", Input: []string{"q_bhsd", "sh_3d"}, Output: []string{"q_3d"}},
+			{OpType: "Reshape", Input: []string{"q_bhsd", "sh_3d"}, Output: []string{"k_3d"}},
+			{OpType: "Transpose", Input: []string{"k_3d"}, Output: []string{"k_3d_t"}, Attribute: []*protos.AttributeProto{{Name: "perm", Type: protos.AttributeProto_INTS, Ints: []int64{0, 2, 1}}}},
+			{OpType: "MatMul", Input: []string{"q_3d", "k_3d_t"}, Output: []string{"attn"}},
+			// 3) ConstantOfShape [batch, 2, 0, 4]
+			{OpType: "Concat", Input: []string{"b_1d", "c2_1d", "c0_1d", "c4_1d"}, Output: []string{"sh_kv"}, Attribute: []*protos.AttributeProto{intAttr("axis", 0)}},
+			{OpType: "ConstantOfShape", Input: []string{"sh_kv"}, Output: []string{"kv_init"}},
+			// 4) Expand(pos_val, Where(Equal([batch, -1], [-1, -1]), [1, 1], [batch, -1]))
+			{OpType: "Concat", Input: []string{"b_1d", "cm1_1d"}, Output: []string{"sh_bm1"}, Attribute: []*protos.AttributeProto{intAttr("axis", 0)}},
+			{OpType: "Equal", Input: []string{"sh_bm1", "c_neg1_2"}, Output: []string{"eq_neg1"}},
+			{OpType: "Where", Input: []string{"eq_neg1", "c_ones_2", "sh_bm1"}, Output: []string{"sh_exp"}},
+			{OpType: "Expand", Input: []string{"pos_val", "sh_exp"}, Output: []string{"pos_exp"}},
+		},
+	}
+
+	raw, err := proto.Marshal(&protos.ModelProto{
+		IrVersion:   7,
+		OpsetImport: []*protos.OperatorSetIdProto{{Version: 17}},
+		Graph:       graphProto,
+	})
+	require.NoError(t, err)
+	m, err := onnxgomlx.Parse(raw)
+	require.NoError(t, err)
+	defer m.Close()
+
+	store := model.NewStore()
+	require.NoError(t, m.VariablesToScope(store.RootScope()))
+
+	var outShapes []shapes.Shape
+	exec, err := model.NewExec(backend, store, func(scope *model.Scope, inputs []*Node) []*Node {
+		outs := m.CallGraph(scope, inputs[0].Graph(), map[string]*Node{"x": inputs[0]}, "q_4d", "attn", "kv_init", "pos_exp")
+		outShapes = make([]shapes.Shape, len(outs))
+		for i, o := range outs {
+			outShapes[i] = o.Shape()
+		}
+		return outs
+	})
+	require.NoError(t, err)
+	defer exec.Finalize()
+	exec.WithDynamicAxes([]string{"batch", "seq", ""})
+
+	// Run with two different (batch, seq) combinations using the same compiled dynamic executable.
+	for _, tc := range []struct{ batch, seq int }{{1, 2}, {3, 1}} {
+		xData := make([]float32, tc.batch*tc.seq*8)
+		for i := range xData {
+			xData[i] = float32(i%5 + 1)
+		}
+		xT := tensors.FromFlatDataAndDimensions(xData, tc.batch, tc.seq, 8)
+		outs, err := exec.Call(xT)
+		xT.FinalizeAll()
+		require.NoError(t, err)
+		require.Len(t, outs, 4)
+
+		require.Equal(t, shapes.Make(dtypes.Float32, tc.batch, tc.seq, 2, 4), outs[0].Shape())
+		require.Equal(t, shapes.Make(dtypes.Float32, tc.batch*2, tc.seq, tc.seq), outs[1].Shape())
+		require.Equal(t, shapes.Make(dtypes.Float32, tc.batch, 2, 0, 4), outs[2].Shape())
+		require.Equal(t, shapes.Make(dtypes.Float32, tc.batch, 1), outs[3].Shape())
+		for _, o := range outs {
+			o.FinalizeAll()
+		}
+	}
+
+	// Verify symbolic axis names were preserved end-to-end.
+	require.Equal(t, "batch", outShapes[0].AxisName(0), "q_4d axis 0 should preserve 'batch'")
+	require.Equal(t, "seq", outShapes[0].AxisName(1), "q_4d axis 1 should preserve 'seq'")
+	require.Equal(t, "#onnx_scaled_2_batch", outShapes[1].AxisName(0), "attn axis 0 should use deterministic scaled axis name")
+	require.Equal(t, "seq", outShapes[1].AxisName(1), "attn axis 1 should preserve 'seq'")
+	require.Equal(t, "seq", outShapes[1].AxisName(2), "attn axis 2 should preserve 'seq'")
+	require.Equal(t, "batch", outShapes[2].AxisName(0), "kv_init axis 0 should preserve 'batch'")
+	require.Equal(t, 0, outShapes[2].Dim(2), "kv_init axis 2 should remain static 0")
+	require.Equal(t, "batch", outShapes[3].AxisName(0), "pos_exp axis 0 should preserve 'batch'")
+	require.Equal(t, 1, outShapes[3].Dim(1), "pos_exp axis 1 should narrow to static 1")
 }
