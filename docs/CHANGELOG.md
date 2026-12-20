@@ -12,7 +12,7 @@
     - Updated `convertIf` (`controlflow.go`) to align single-element branch outputs (`[1]` vs scalar `()`) to their declared `ValueInfoProto` rank.
   - `modeltests`:
     - Added `slanet-plus` (`ms://RapidAI/RapidTable`, `slanet-plus.onnx`) full-model ORT parity test (first ModelScope-hosted model in `modeltests/`), verified end-to-end on both `go` (`cos=1.00000`, `max_diff=8.23e-06`) and `cuda` (`cos=0.999996`, `max_diff=1.08e-02`), and guarded `HF_TOKEN` auth to apply only to HuggingFace repos.
-    - Added `pp-formulanet-plus-m` (`opendatalab/MinerU-4_models_onnx`, `MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx`) full-model ORT parity test with deterministic synthetic math-formula inputs (`formula_384` covering both single-sample and mixed-length batched EOS padding), verified bit-exact (`i64_exact=72`) on both `go` and `cuda` along with ORT CPU/CUDA reference benchmarks.
+    - Added `pp-formulanet-plus-m` (`opendatalab/MinerU-4_models_onnx`, `MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx`) full-model ORT parity test with deterministic synthetic math-formula inputs (`formula_384` covering both single-sample and mixed-length batched EOS padding) and dynamic batch input support (`dynamic_axes`), verified bit-exact (`i64_exact=72`) in both static and dynamic modes on `go`, `go:ops_sequential`, and `cuda` along with ORT CPU/CUDA reference benchmarks.
     - Added ORT execution-provider selection (`-provider=cpu|cuda`) and warmed-up inference benchmarking (`-bench`, `-bench_only`, `-warmup`, `-bench_iters`) to `modeltests/internal/generators/ort` (`bench.go`, `main.go`), recording median/min/mean latencies under `ort_benchmarks[<provider>]` in `spec.json` (mirrored in `modeltests/runner.go`).
 
 - 2026/12/19:

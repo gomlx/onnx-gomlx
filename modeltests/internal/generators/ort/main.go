@@ -517,18 +517,20 @@ var presets = []presetDef{
 		Family:   "tensor",
 		RepoID:   "opendatalab/MinerU-4_models_onnx",
 		SizeTier: "medium",
-		Tags:     []string{"vision", "ocr", "formula", "loop", "fp32", "mineru"},
+		Tags:     []string{"vision", "ocr", "formula", "loop", "fp32", "mineru", "dynamic"},
 		Variants: []presetVariant{
 			{
 				Name:     "default",
 				ONNXFile: "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx",
 				ModelOptions: &ModelOptions{
-					SkipDynamic:  true,
 					SkipBackends: []string{"xla", "onnx"},
 				},
 			},
 		},
 		TensorSpec: &TensorSpec{
+			DynamicAxes: map[string][]string{
+				"encoder/image": {"batch", "", "", ""},
+			},
 			Cases: []TensorCase{
 				{
 					Name: "batch1_384",

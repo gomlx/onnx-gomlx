@@ -10,7 +10,8 @@
     "formula",
     "loop",
     "fp32",
-    "mineru"
+    "mineru",
+    "dynamic"
   ],
   "provenance": {
     "generator": "modeltests/internal/generators/ort",
@@ -26,10 +27,17 @@
         "skip_backends": [
           "xla",
           "onnx"
-        ],
-        "skip_dynamic": true
+        ]
       },
       "tensor": {
+        "dynamic_axes": {
+          "encoder/image": [
+            "batch",
+            "",
+            "",
+            ""
+          ]
+        },
         "cases": [
           {
             "name": "batch1_384",
@@ -94,22 +102,22 @@
         "cpu": {
           "provider": "cpu",
           "runtime_version": "onnxruntime 1.32.0 (CPU)",
-          "warmup_runs": 3,
+          "warmup_runs": 5,
           "bench_iters": 10,
-          "total_median_ms": 263.037,
+          "total_median_ms": 263.242,
           "cases": {
             "batch1_384": {
-              "median_ms": 107.138,
-              "min_ms": 106.243,
-              "mean_ms": 108.683
+              "median_ms": 107.255,
+              "min_ms": 106.45,
+              "mean_ms": 108.327
             },
             "batch2_384": {
-              "median_ms": 155.899,
-              "min_ms": 154.174,
-              "mean_ms": 160.118
+              "median_ms": 155.987,
+              "min_ms": 154.52,
+              "mean_ms": 158.572
             }
           },
-          "measured_at": "2026-12-20T19:23:32Z"
+          "measured_at": "2026-12-20T19:54:37Z"
         },
         "cuda": {
           "provider": "cuda",
