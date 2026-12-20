@@ -1038,4 +1038,111 @@ func TestLoop(t *testing.T) {
 		defer got.FinalizeAll()
 		require.Equal(t, [][]float32{{107, 108, 109}, {110, 111, 112}}, got.Value())
 	})
+
+	t.Run("paddle_write_only_placeholder_and_scalar_rank_alignment", func(t *testing.T) {
+		// Reproduces two paddle2onnx patterns from SLANet-plus:
+		// 1. Write-only loop-carried dependency ("scratch_in") starts as a dummy scalar 0
+		//    constant, is never read inside the body, and exits as a fixed-shape [2, 3] tensor.
+		// 2. Carried scalar bool ("flag_in") enters as scalar () and exits as [1] via Add with [0]
+		//    and an If whose else_branch returns [1] while declaring scalar ().
+		thenBranch := &protos.GraphProto{
+			Name:   "then_scalar",
+			Output: []*protos.ValueInfoProto{makeTensorValueInfo("t_out", protos.TensorProto_BOOL)},
+			Node:   []*protos.NodeProto{makeLoopConstBool("t_out", nil, true)},
+		}
+		elseBranch := &protos.GraphProto{
+			Name:   "else_rank1_decl_scalar",
+			Output: []*protos.ValueInfoProto{makeTensorValueInfo("e_out", protos.TensorProto_BOOL)},
+			Node: []*protos.NodeProto{
+				makeLoopConstInt64("zero_1d", []int64{1}, 0),
+				{
+					OpType: "Cast", Input: []string{"flag_in"}, Output: []string{"flag_i64"},
+					Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_INT64)}},
+				},
+				{OpType: "Add", Input: []string{"flag_i64", "zero_1d"}, Output: []string{"flag_plus0"}},
+				{
+					OpType: "Cast", Input: []string{"flag_plus0"}, Output: []string{"e_out"},
+					Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_BOOL)}},
+				},
+			},
+		}
+		body := &protos.GraphProto{
+			Name: "paddle_placeholder_body",
+			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("iter", protos.TensorProto_INT64),
+				makeTensorValueInfo("cond_in", protos.TensorProto_BOOL),
+				makeTensorValueInfo("acc_in", protos.TensorProto_FLOAT, 2, 3),
+				makeTensorValueInfo("scratch_in", protos.TensorProto_FLOAT, 2, 3),
+				makeTensorValueInfo("flag_in", protos.TensorProto_BOOL),
+			},
+			Output: []*protos.ValueInfoProto{
+				makeTensorValueInfo("cond_in", protos.TensorProto_BOOL),
+				makeTensorValueInfo("acc_out", protos.TensorProto_FLOAT, 2, 3),
+				makeTensorValueInfo("scratch_out", protos.TensorProto_FLOAT, 2, 3),
+				makeTensorValueInfo("flag_out", protos.TensorProto_BOOL),
+			},
+			Node: []*protos.NodeProto{
+				makeLoopConstFloat32("one", nil, 1.0),
+				{OpType: "Add", Input: []string{"acc_in", "one"}, Output: []string{"acc_out"}},
+				{OpType: "Add", Input: []string{"acc_out", "one"}, Output: []string{"scratch_out"}},
+				makeLoopConstInt64("two", nil, 2),
+				{OpType: "Equal", Input: []string{"iter", "two"}, Output: []string{"is_two"}},
+				{
+					OpType: "If",
+					Input:  []string{"is_two"},
+					Output: []string{"if_flag"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "then_branch", Type: protos.AttributeProto_GRAPH, G: thenBranch},
+						{Name: "else_branch", Type: protos.AttributeProto_GRAPH, G: elseBranch},
+					},
+				},
+				makeLoopConstInt64("zero_1d_body", []int64{1}, 0),
+				{
+					OpType: "Cast", Input: []string{"if_flag"}, Output: []string{"if_flag_i64"},
+					Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_INT64)}},
+				},
+				{OpType: "Add", Input: []string{"if_flag_i64", "zero_1d_body"}, Output: []string{"flag_rank1_i64"}},
+				{
+					OpType: "Cast", Input: []string{"flag_rank1_i64"}, Output: []string{"flag_out"},
+					Attribute: []*protos.AttributeProto{{Name: "to", Type: protos.AttributeProto_INT, I: int64(protos.TensorProto_BOOL)}},
+				},
+			},
+		}
+		gProto := &protos.GraphProto{
+			Name:  "loop_paddle_patterns",
+			Input: []*protos.ValueInfoProto{makeTensorValueInfo("acc0", protos.TensorProto_FLOAT, 2, 3)},
+			Output: []*protos.ValueInfoProto{
+				makeTensorValueInfo("scratch_final", protos.TensorProto_FLOAT, 2, 3),
+				makeTensorValueInfo("flag_final", protos.TensorProto_BOOL),
+			},
+			Node: []*protos.NodeProto{
+				makeLoopConstInt64("trips", nil, 3),
+				makeLoopConstFloat32("dummy_scratch", nil, 0.0),
+				makeLoopConstBool("flag0", nil, false),
+				{
+					OpType: "Loop",
+					Input:  []string{"trips", "", "acc0", "dummy_scratch", "flag0"},
+					Output: []string{"", "scratch_final", "flag_final"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "body", Type: protos.AttributeProto_GRAPH, G: body},
+					},
+				},
+			},
+		}
+		m := parseLoopTestGraph(t, gProto)
+		defer func() { _ = m.Close() }()
+
+		store := model.NewStore()
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, acc0 *Node) []*Node {
+			return m.CallGraph(scope, acc0.Graph(), map[string]*Node{"acc0": acc0})
+		})
+		defer exec.Finalize()
+
+		outs := exec.MustExec([][]float32{{0, 1, 2}, {3, 4, 5}})
+		defer outs[0].FinalizeAll()
+		defer outs[1].FinalizeAll()
+		// acc0 + 3 iterations -> acc_final = acc0 + 3; scratch_final = acc_final + 1 = acc0 + 4.
+		require.Equal(t, [][]float32{{4, 5, 6}, {7, 8, 9}}, outs[0].Value())
+		require.Equal(t, true, outs[1].Value())
+	})
 }

@@ -681,3 +681,50 @@ func TestMaterializeShapeWithScalarInitializers(t *testing.T) {
 		require.ErrorContains(t, err, "non-constant")
 	})
 }
+
+// TestSliceShapeStaticAxisOnDynamicTensor verifies that Slice(Shape(x), starts, ends, axes)
+// selecting only static axis(es) of a partially dynamic tensor materializes as a constant
+// (e.g. Paddle SLANet's Slice(Shape(Slice(x)), 0, 1, 0) -> Concat -> Tile).
+func TestSliceShapeStaticAxisOnDynamicTensor(t *testing.T) {
+	backend, err := gobackend.New("")
+	require.NoError(t, err)
+	defer backend.Finalize()
+
+	gProto := &protos.GraphProto{
+		Name:   "slice_shape_static_axis",
+		Input:  []*protos.ValueInfoProto{makeSymbolicValueInfo("x", protos.TensorProto_FLOAT, "batch", "seq")},
+		Output: []*protos.ValueInfoProto{makeSymbolicValueInfo("tiled", protos.TensorProto_FLOAT, "batch", "tiled_seq")},
+		Node: []*protos.NodeProto{
+			{OpType: "Shape", Input: []string{"x"}, Output: []string{"x_shape"}},
+			makeInt64ConstNode("s0", []int64{1}, []int64{0}),
+			makeInt64ConstNode("e1", []int64{1}, []int64{1}),
+			makeInt64ConstNode("a0", []int64{1}, []int64{0}),
+			makeInt64ConstNode("one", []int64{1}, []int64{1}),
+			// Slice axis 0 of Shape(x): static [2] when x has shape [2, seq=?].
+			{OpType: "Slice", Input: []string{"x_shape", "s0", "e1", "a0"}, Output: []string{"dim0"}},
+			{
+				OpType: "Concat", Input: []string{"dim0", "one"}, Output: []string{"repeats"},
+				Attribute: []*protos.AttributeProto{{Name: "axis", Type: protos.AttributeProto_INT, I: 0}},
+			},
+			{OpType: "Tile", Input: []string{"x", "repeats"}, Output: []string{"tiled"}},
+		},
+	}
+	m := parseTestGraphProto(t, gProto)
+	defer func() { _ = m.Close() }()
+
+	store := model.NewStore()
+	exec := model.MustNewExec(backend, store, func(scope *model.Scope, x *Node) *Node {
+		outs := m.CallGraph(scope, x.Graph(), map[string]*Node{"x": x})
+		return outs[0]
+	}).WithDynamicAxes([]string{"", "seq"})
+	defer exec.Finalize()
+
+	got := exec.MustExec1([][]float32{{1, 2}, {3, 4}})
+	defer got.FinalizeAll()
+	require.Equal(t, [][]float32{
+		{1, 2},
+		{3, 4},
+		{1, 2},
+		{3, 4},
+	}, got.Value())
+}

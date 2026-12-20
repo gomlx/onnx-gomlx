@@ -73,6 +73,7 @@ All golden files were generated directly with ONNX Runtime (`libonnxruntime` CPU
 | `resnet50` | `default` | `tensor` | `small` | Yes | NCHW 2D CNN (`Conv`, `BatchNormalization`, `MaxPool`, `GlobalAveragePool`, `Gemm`) |
 | `inception-v3` | `default` | `tensor` | `small` | Yes | NHWC 2D CNN (`[B, 299, 299, 3] -> [B, 5]`) |
 | `paddleocr-textline-cls` | `default` | `tensor` | `small` | Yes | PaddleOCR PP-LCNet_x1_0 NCHW 2D CNN (`[B, 3, 80, 160] -> [B, 2]`), opset 7 attribute-style `Slice` + argmax check |
+| `slanet-plus` | `default` | `tensor` | `small` | Static inputs (`Resize` `sizes`; dynamic post-loop `Slice`) | ModelScope (`ms://RapidAI/RapidTable`) PaddleOCR SLANet-plus table structure recognition (`[B, 3, 488, 488]` -> `[B, T, 8]` + `[B, T, 50]`), opset 14 fixed-shape `Loop` (235-node GRU/attention body) + `Metadata` vocabulary |
 | `dino-vits16` | `default` | `tensor` | `small` | Yes | DINO Vision Transformer (`Conv` patch embed, `Resize` pos-embed, LayerNorm, Attention) |
 | `segformer-b0` | `default` | `tensor` | `small` | Static only (`Resize` `sizes`) | SegFormer hierarchical ViT + MLP segmentation decoder |
 | `wav2vec2-base-q4` | `q4` | `tensor` | `small` | Yes | 4-bit quantized speech recognition (`com.microsoft::MatMulNBits` + 1D `Conv` + GroupNorm) |
@@ -117,8 +118,12 @@ This keeps all 15 models' golden `testdata/` under ~600 KiB total while preservi
    ```bash
    cd modeltests/internal/generators/ort
    GOWORK=off go run . -preset=<your-model-name>
+
+   # Optional: also record warmed-up ORT CPU and CUDA inference benchmarks in spec.json:
+   GOWORK=off go run . -preset=<your-model-name> -provider=cpu -bench_only -warmup=3 -bench_iters=10
+   GOWORK=off go run . -preset=<your-model-name> -provider=cuda -bench_only -warmup=3 -bench_iters=10
    ```
-   Pass `-ort_lib=/path/to/libonnxruntime.so` (or set `ORT_SO_PATH`) if ORT is installed in a non-standard location.
+   Pass `-ort_lib=/path/to/libonnxruntime.so` (or set `ORT_SO_PATH`) if ORT is installed in a non-standard location. Use `-bench` during generation to record timings alongside golden generation, or `-bench_only` to update `ort_benchmarks[<provider>]` in existing `spec.json` files without regenerating golden outputs.
 3. Run your new test across backends:
    ```bash
    GOEXPERIMENT=simd go test -v -p=1 ./modeltests -modeltests \

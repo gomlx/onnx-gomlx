@@ -3,7 +3,7 @@ module github.com/gomlx/onnx-gomlx/modeltests/internal/generators/ort
 go 1.27
 
 require (
-	github.com/gomlx/go-huggingface v0.4.54-0.20261218204712-63dcd6d4f234
+	github.com/gomlx/go-huggingface v0.4.54-0.20261220124235-caefa9ac9f5e
 	github.com/yalue/onnxruntime_go v1.26.0
 )
 

@@ -80,10 +80,10 @@ func convertIf(ctx *onnxgomlx.OpContext) *Node {
 	m.PrepareSubGraphCaptures(scope, g, elseGraph, convertedOutputs)
 
 	trueBranch := NewClosure(g, func(branchG *Graph) []*Node {
-		return m.ConvertSubGraph(scope, branchG, thenGraph, maps.Clone(convertedOutputs))
+		return alignSubGraphScalarOutputs(m.ConvertSubGraph(scope, branchG, thenGraph, maps.Clone(convertedOutputs)), thenGraph)
 	})
 	falseBranch := NewClosure(g, func(branchG *Graph) []*Node {
-		return m.ConvertSubGraph(scope, branchG, elseGraph, maps.Clone(convertedOutputs))
+		return alignSubGraphScalarOutputs(m.ConvertSubGraph(scope, branchG, elseGraph, maps.Clone(convertedOutputs)), elseGraph)
 	})
 
 	results := If(cond, trueBranch, falseBranch)
@@ -124,4 +124,27 @@ func tryMaterializeBool(m *onnxgomlx.Model, inputName string, convertedOutputs m
 		result = flat.([]bool)[0]
 	})
 	return &result
+}
+
+// alignSubGraphScalarOutputs reshapes single-element outputs (e.g. [1] vs scalar ())
+// to match the rank declared in subGraphProto.Output when both have Size() == 1 and
+// identical DType. Some exporters (such as paddle2onnx) emit If/Loop branches where
+// one branch broadcasts a scalar with a [1] constant while declaring a scalar output.
+func alignSubGraphScalarOutputs(outputs []*Node, subGraphProto *protos.GraphProto) []*Node {
+	if subGraphProto == nil {
+		return outputs
+	}
+	for i, out := range outputs {
+		if out == nil || i >= len(subGraphProto.Output) || out.Shape().IsDynamic() || out.Shape().Size() != 1 {
+			continue
+		}
+		decl := onnxgomlx.ShapeFromValueInfo(subGraphProto.Output[i])
+		if onnxgomlx.IsShapeUnknown(decl) || decl.IsDynamic() || decl.DType != out.DType() || decl.Size() != 1 {
+			continue
+		}
+		if !out.Shape().Equal(decl) {
+			outputs[i] = Reshape(out, decl.Dimensions...)
+		}
+	}
+	return outputs
 }

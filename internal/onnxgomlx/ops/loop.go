@@ -142,13 +142,32 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 		}
 	}
 
+	// Identify write-only loop-carried dependencies (never read inside bodyGraph)
+	// that start as a single-element placeholder (e.g. paddle2onnx dummy scalar
+	// constants for set_value_* / undefined_var_*). Their initial value can be
+	// broadcast to the body's fixed output shape so While stays shape-invariant.
+	unreadCarried := findUnreadLoopCarriedInputs(bodyGraph, numCarried)
+	var writeOnlyPlaceholders []int
+	for _, i := range unreadCarried {
+		if !vInitial[i].Shape().IsDynamic() && vInitial[i].Shape().Size() == 1 {
+			declOut := onnxgomlx.ShapeFromValueInfo(bodyGraph.Output[1+i])
+			if onnxgomlx.IsShapeUnknown(declOut) || !declOut.Equal(vInitial[i].Shape()) {
+				writeOnlyPlaceholders = append(writeOnlyPlaceholders, i)
+			}
+		}
+	}
+
 	var scanElemShapes []shapes.Shape
+	var placeholderTargetShapes map[int]shapes.Shape
 	if len(usedScanIndices) > 0 {
 		if !hasStaticM {
 			exceptions.Panicf("Loop: scan outputs require a statically known trip count M (dynamic/unbounded scan outputs are not yet supported; see issue #161) in %s",
 				onnxgomlx.NodeToString(node))
 		}
-		scanElemShapes = resolveLoopScanShapes(m, scope, g, bodyGraph, vInitial, convertedOutputs, usedScanIndices)
+	}
+	if len(usedScanIndices) > 0 || len(writeOnlyPlaceholders) > 0 {
+		scanElemShapes, placeholderTargetShapes = resolveLoopBodyShapes(
+			m, scope, g, bodyGraph, vInitial, convertedOutputs, usedScanIndices, writeOnlyPlaceholders)
 	}
 
 	// Short-circuit guaranteed zero-iteration loops (M <= 0 or initial cond == false).
@@ -162,10 +181,20 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 	}
 
 	// Build While initial state: [iter, keepGoing, v_0..v_{N-1}, scanBuf_0..scanBuf_{U-1}].
+	// For write-only single-element placeholders whose body output has a different
+	// fixed shape of the same dtype, broadcast the placeholder to match the body output.
+	loopInitialCarried := make([]*Node, numCarried)
+	copy(loopInitialCarried, vInitial)
+	for i, targetShape := range placeholderTargetShapes {
+		if targetShape.DType == vInitial[i].DType() && !targetShape.Equal(vInitial[i].Shape()) {
+			loopInitialCarried[i] = broadcastLoopPlaceholder(g, vInitial[i], targetShape, vInitial, convertedOutputs)
+		}
+	}
+
 	iter0 := Const(g, int64(0))
 	initialState := make([]*Node, 0, 2+numCarried+len(usedScanIndices))
 	initialState = append(initialState, iter0, cond)
-	initialState = append(initialState, vInitial...)
+	initialState = append(initialState, loopInitialCarried...)
 	for idx := range usedScanIndices {
 		initialState = append(initialState, allocateLoopScanBuffer(g, int(staticM), scanElemShapes[idx], vInitial, convertedOutputs))
 	}
@@ -217,10 +246,17 @@ func convertLoop(ctx *onnxgomlx.OpContext) *Node {
 
 		for i := range numCarried {
 			vOut := bodyResults[1+i]
-			if !vOut.Shape().Equal(vInitial[i].Shape()) {
+			expectedShape := loopInitialCarried[i].Shape()
+			if !vOut.Shape().Equal(expectedShape) &&
+				vOut.DType() == expectedShape.DType &&
+				!vOut.Shape().IsDynamic() && !expectedShape.IsDynamic() &&
+				vOut.Shape().Size() == 1 && expectedShape.Size() == 1 {
+				vOut = Reshape(vOut, expectedShape.Dimensions...)
+			}
+			if !vOut.Shape().Equal(expectedShape) {
 				exceptions.Panicf("Loop: loop-carried dependency %d (%q -> %q) changed shape across iterations from %s to %s; dynamic/growing-shape Loop state is not yet supported (see issue #161) in %s",
 					i, bodyGraph.Input[2+i].Name, bodyGraph.Output[1+i].Name,
-					vInitial[i].Shape(), vOut.Shape(), onnxgomlx.NodeToString(node))
+					expectedShape, vOut.Shape(), onnxgomlx.NodeToString(node))
 			}
 			nextState = append(nextState, vOut)
 		}
@@ -350,10 +386,53 @@ func tryMaterializeInt64(m *onnxgomlx.Model, inputName string, convertedOutputs 
 	return vals[0], true
 }
 
-// resolveLoopScanShapes returns the per-iteration element shape for each used scan output.
-// It uses static ValueInfoProto shapes when available and falls back to a symbolic probe
-// conversion of bodyGraph otherwise.
-func resolveLoopScanShapes(
+// findUnreadLoopCarriedInputs returns indices i in [0, numCarried) whose body input
+// name is never referenced by any node (or nested subgraph) or output in bodyGraph.
+func findUnreadLoopCarriedInputs(bodyGraph *protos.GraphProto, numCarried int) []int {
+	referenced := make(map[string]bool)
+	var walkGraph func(gp *protos.GraphProto)
+	walkGraph = func(gp *protos.GraphProto) {
+		if gp == nil {
+			return
+		}
+		for _, n := range gp.Node {
+			for _, in := range n.Input {
+				if in != "" {
+					referenced[in] = true
+				}
+			}
+			for _, attr := range n.Attribute {
+				if attr.G != nil {
+					walkGraph(attr.G)
+				}
+				for _, cg := range attr.Graphs {
+					walkGraph(cg)
+				}
+			}
+		}
+		for _, out := range gp.Output {
+			if out != nil && out.Name != "" {
+				referenced[out.Name] = true
+			}
+		}
+	}
+	walkGraph(bodyGraph)
+
+	var unread []int
+	for i := range numCarried {
+		name := bodyGraph.Input[2+i].Name
+		if name == "" || !referenced[name] {
+			unread = append(unread, i)
+		}
+	}
+	return unread
+}
+
+// resolveLoopBodyShapes determines exact per-iteration element shapes for used scan outputs
+// and target shapes for write-only single-element carried placeholders. It uses static
+// ValueInfoProto shapes when available and falls back to a symbolic probe conversion of
+// bodyGraph otherwise.
+func resolveLoopBodyShapes(
 	m *onnxgomlx.Model,
 	scope *model.Scope,
 	parentG *Graph,
@@ -361,23 +440,33 @@ func resolveLoopScanShapes(
 	vInitial []*Node,
 	convertedOutputs map[string]*Node,
 	usedScanIndices []int,
-) []shapes.Shape {
+	writeOnlyPlaceholders []int,
+) ([]shapes.Shape, map[int]shapes.Shape) {
 	numCarried := len(vInitial)
-	result := make([]shapes.Shape, len(usedScanIndices))
+	scanShapes := make([]shapes.Shape, len(usedScanIndices))
+	placeholderShapes := make(map[int]shapes.Shape, len(writeOnlyPlaceholders))
 	needsProbe := false
 	for idx, k := range usedScanIndices {
 		s := onnxgomlx.ShapeFromValueInfo(bodyGraph.Output[1+numCarried+k])
 		if !onnxgomlx.IsShapeUnknown(s) && !s.IsDynamic() && s.DType != dtypes.InvalidDType {
-			result[idx] = s
+			scanShapes[idx] = s
+		} else {
+			needsProbe = true
+		}
+	}
+	for _, i := range writeOnlyPlaceholders {
+		s := onnxgomlx.ShapeFromValueInfo(bodyGraph.Output[1+i])
+		if !onnxgomlx.IsShapeUnknown(s) && !s.IsDynamic() && s.DType != dtypes.InvalidDType {
+			placeholderShapes[i] = s
 		} else {
 			needsProbe = true
 		}
 	}
 	if !needsProbe {
-		return result
+		return scanShapes, placeholderShapes
 	}
 
-	probeG := NewGraph(parentG.Backend(), "onnx_loop_scan_shape_probe")
+	probeG := NewGraph(parentG.Backend(), "onnx_loop_body_shape_probe")
 	defer probeG.Finalize()
 
 	probeOutputs := make(map[string]*Node)
@@ -410,11 +499,46 @@ func resolveLoopScanShapes(
 
 	bodyResults := m.ConvertSubGraph(scope, probeG, bodyGraph, probeOutputs)
 	for idx, k := range usedScanIndices {
-		if onnxgomlx.IsShapeUnknown(result[idx]) {
-			result[idx] = bodyResults[1+numCarried+k].Shape().Clone()
+		if onnxgomlx.IsShapeUnknown(scanShapes[idx]) {
+			scanShapes[idx] = bodyResults[1+numCarried+k].Shape().Clone()
 		}
 	}
-	return result
+	for _, i := range writeOnlyPlaceholders {
+		if _, ok := placeholderShapes[i]; !ok {
+			placeholderShapes[i] = bodyResults[1+i].Shape().Clone()
+		}
+	}
+	return scanShapes, placeholderShapes
+}
+
+// broadcastLoopPlaceholder broadcasts a single-element placeholder node to targetShape
+// (supporting both static shapes and dynamic outer axes).
+func broadcastLoopPlaceholder(g *Graph, placeholder *Node, targetShape shapes.Shape, vInitial []*Node, convertedOutputs map[string]*Node) *Node {
+	scalar := placeholder
+	if !scalar.IsScalar() {
+		scalar = Reshape(scalar)
+	}
+	if !targetShape.IsDynamic() {
+		return BroadcastToShape(scalar, targetShape)
+	}
+	specs := make([]DimensionSpec, targetShape.Rank())
+	for d, dim := range targetShape.Dimensions {
+		if dim >= 0 {
+			specs[d] = StaticDim(dim)
+			continue
+		}
+		axisName := ""
+		if d < len(targetShape.AxisNames) {
+			axisName = targetShape.AxisNames[d]
+		}
+		srcNode, srcAxis, ok := findDynamicAxisSource(axisName, vInitial, convertedOutputs)
+		if !ok {
+			exceptions.Panicf("Loop: cannot broadcast placeholder to dynamic shape %s (unresolved axis %q)",
+				targetShape, axisName)
+		}
+		specs[d] = DimensionSpecFor(srcNode, srcAxis)
+	}
+	return DynamicBroadcastInDim(scalar, nil, specs...)
 }
 
 func allocateLoopScanBuffer(g *Graph, tripLen int, elemShape shapes.Shape, vInitial []*Node, convertedOutputs map[string]*Node) *Node {
