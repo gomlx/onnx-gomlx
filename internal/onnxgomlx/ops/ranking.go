@@ -73,19 +73,16 @@ func convertArgMinMax(node *protos.NodeProto, x *Node, isMin bool) *Node {
 
 	var indices *Node
 	if isMin {
-		_, indices = BottomK(operand, 1, axis)
+		indices = ArgMin(operand, axis, dtypes.Int64)
 	} else {
-		_, indices = TopK(operand, 1, axis)
-	}
-	if indices.DType() != dtypes.Int64 {
-		indices = ConvertDType(indices, dtypes.Int64)
+		indices = ArgMax(operand, axis, dtypes.Int64)
 	}
 	if selectLast {
 		lastIdx := AddScalar(ConvertDType(DimensionSize(x, axis), dtypes.Int64), -1)
 		indices = Sub(lastIdx, indices)
 	}
-	if !keepDims {
-		indices = Squeeze(indices, axis)
+	if keepDims {
+		indices = InsertAxes(indices, axis)
 	}
 	return indices
 }

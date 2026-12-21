@@ -65,8 +65,11 @@ func ShapeFromTensorProto(tp *protos.TensorProto) shapes.Shape {
 // Dynamic dimensions are returned as shapes.DynamicDim.
 // Returns a zero-value shapes.Shape if the type is not a tensor or the shape is nil.
 func ShapeFromValueInfo(vi *protos.ValueInfoProto) shapes.Shape {
+	if vi == nil || vi.Type == nil {
+		return shapes.Shape{}
+	}
 	tt, ok := vi.Type.Value.(*protos.TypeProto_TensorType)
-	if !ok || tt.TensorType.Shape == nil {
+	if !ok || tt.TensorType == nil || tt.TensorType.Shape == nil {
 		return shapes.Shape{}
 	}
 	dims := make([]int, len(tt.TensorType.Shape.Dim))

@@ -64,6 +64,10 @@ type Model struct {
 	// fallback internally, so all detected fusions are always active.
 	DetectedFusions map[string]FusionCandidate
 
+	// SubGraphFusions maps each control-flow subgraph (Loop/If body) to its detected
+	// fusion candidates keyed by output name. Populated alongside DetectedFusions during Parse.
+	SubGraphFusions map[*protos.GraphProto]map[string]FusionCandidate
+
 	// disableAllPasses disables all graph optimization passes when true.
 	disableAllPasses bool
 

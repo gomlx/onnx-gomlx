@@ -123,6 +123,10 @@ func findDynamicDimensionSource(m *onnxgomlx.Model, outputName string, converted
 // https://onnx.ai/onnx/operators/onnx__Slice.html
 func convertSlice(ctx *onnxgomlx.OpContext) *Node {
 	m, convertedOutputs, node, inputs := ctx.Model, ctx.ConvertedOutputs, ctx.Node, ctx.Inputs
+	if _, constT, hasDynamic, handled := m.InspectSliceFromShape(node, convertedOutputs); handled && !hasDynamic && constT != nil {
+		defer constT.FinalizeAll()
+		return ConstTensor(ctx.Graph, constT)
+	}
 	if m.GetOpsetVersion(10) < 10 {
 		return convertLegacySlice(ctx)
 	}

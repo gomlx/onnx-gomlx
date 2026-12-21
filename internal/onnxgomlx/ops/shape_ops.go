@@ -250,13 +250,13 @@ func convertExpand(ctx *onnxgomlx.OpContext) *Node {
 	if dimsN.Shape().Size() > 0 {
 		dimsT, err := m.MaterializeConstantExpression(node.Input[1], convertedOutputs)
 		if err != nil {
-			knownDims, isKnown := reshapeTargetStaticDims(m, convertedOutputs, node.Input[1], dimsN.Shape().Dim(0))
-			return onnxgomlx.RuntimeExpand(operand, dimsN, knownDims, isKnown)
+			infos := analyzeReshapeTarget(m, convertedOutputs, node.Input[1], dimsN.Shape().Dim(0))
+			return runtimeExpandWithInfos(operand, dimsN, infos)
 		}
 		dims = onnxgomlx.TensorToInts(dimsT)
 		if slices.ContainsFunc(dims, func(d int) bool { return d < 0 }) {
-			knownDims, isKnown := reshapeTargetStaticDims(m, convertedOutputs, node.Input[1], dimsN.Shape().Dim(0))
-			return onnxgomlx.RuntimeExpand(operand, dimsN, knownDims, isKnown)
+			infos := analyzeReshapeTarget(m, convertedOutputs, node.Input[1], dimsN.Shape().Dim(0))
+			return runtimeExpandWithInfos(operand, dimsN, infos)
 		}
 	}
 

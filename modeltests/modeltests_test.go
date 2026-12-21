@@ -147,8 +147,10 @@ func shouldSkipBackend(skipList []string, backendCfg, backendName string) bool {
 func openRepoForSpec(t *testing.T, repoID, revision string, gated bool, requiredFile string) (*hub.Repo, bool) {
 	t.Helper()
 	repo := hub.New(repoID)
-	if tok := os.Getenv("HF_TOKEN"); tok != "" {
-		repo.WithAuth(tok)
+	if repo.Provider() == hub.ProviderHuggingFace {
+		if tok := os.Getenv("HF_TOKEN"); tok != "" {
+			repo.WithAuth(tok)
+		}
 	}
 	if revision != "" {
 		repo.WithRevision(revision)

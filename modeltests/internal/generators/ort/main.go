@@ -38,6 +38,11 @@ var (
 	flagTestdataDir = flag.String("testdata", "../../../testdata", "Path to modeltests/testdata directory")
 	flagPreset      = flag.String("preset", "", "Comma-separated preset names to generate, or 'all'")
 	flagList        = flag.Bool("list", false, "List available presets and exit")
+	flagProvider    = flag.String("provider", "cpu", "ORT execution provider: 'cpu' or 'cuda'")
+	flagBench       = flag.Bool("bench", false, "Run warmup and timed inference benchmarks and record them in spec.json")
+	flagBenchOnly   = flag.Bool("bench_only", false, "Only run ORT benchmarks and update ort_benchmarks in existing spec.json without regenerating golden files")
+	flagWarmup      = flag.Int("warmup", 3, "Number of warmup iterations per case when benchmarking")
+	flagBenchIters  = flag.Int("bench_iters", 10, "Number of timed iterations per case when benchmarking")
 )
 
 // SharedSentences mirrors modeltests.SharedSentences.
@@ -75,14 +80,33 @@ type ModelOptions struct {
 }
 
 type VariantSpec struct {
-	Name              string        `json:"name"`
-	RepoID            string        `json:"repo_id,omitempty"`
-	Revision          string        `json:"revision,omitempty"`
-	ONNXFile          string        `json:"onnx_file"`
-	ExternalDataFiles []string      `json:"external_data_files,omitempty"`
-	ModelOptions      *ModelOptions `json:"model_options,omitempty"`
-	Text              *TextSpec     `json:"text,omitempty"`
-	Tensor            *TensorSpec   `json:"tensor,omitempty"`
+	Name              string                   `json:"name"`
+	RepoID            string                   `json:"repo_id,omitempty"`
+	Revision          string                   `json:"revision,omitempty"`
+	ONNXFile          string                   `json:"onnx_file"`
+	ExternalDataFiles []string                 `json:"external_data_files,omitempty"`
+	ModelOptions      *ModelOptions            `json:"model_options,omitempty"`
+	Text              *TextSpec                `json:"text,omitempty"`
+	Tensor            *TensorSpec              `json:"tensor,omitempty"`
+	ORTBenchmarks     map[string]*ORTBenchmark `json:"ort_benchmarks,omitempty"`
+}
+
+// ORTBenchmark records warmed-up ONNX Runtime inference timings for one execution provider.
+type ORTBenchmark struct {
+	Provider       string                `json:"provider"`
+	RuntimeVersion string                `json:"runtime_version,omitempty"`
+	WarmupRuns     int                   `json:"warmup_runs"`
+	BenchIters     int                   `json:"bench_iters"`
+	TotalMedianMs  float64               `json:"total_median_ms"`
+	Cases          map[string]BenchStats `json:"cases,omitempty"`
+	MeasuredAt     string                `json:"measured_at,omitempty"`
+}
+
+// BenchStats holds per-case latency statistics in milliseconds.
+type BenchStats struct {
+	MedianMs float64 `json:"median_ms"`
+	MinMs    float64 `json:"min_ms"`
+	MeanMs   float64 `json:"mean_ms"`
 }
 
 type TextSpec struct {
@@ -453,6 +477,79 @@ var presets = []presetDef{
 		},
 	},
 	{
+		Name:     "slanet-plus",
+		Family:   "tensor",
+		RepoID:   "ms://RapidAI/RapidTable",
+		SizeTier: "small",
+		Tags:     []string{"vision", "ocr", "table", "loop", "fp32", "paddle"},
+		Variants: []presetVariant{
+			{
+				Name:     "default",
+				ONNXFile: "slanet-plus.onnx",
+				ModelOptions: &ModelOptions{
+					SkipDynamic:  true,
+					SkipBackends: []string{"xla", "onnx"},
+				},
+				Tolerances: NumericTolerances{MinCosineSim: 0.9999, MaxAbsDiff: 2e-2, MaxMeanAbsDiff: 1e-3},
+			},
+		},
+		TensorSpec: &TensorSpec{
+			Cases: []TensorCase{
+				{
+					Name: "batch1_488",
+					Seed: 601,
+					Inputs: []TensorInputSpec{
+						{Name: "x", DType: "float32", Shape: []int{1, 3, 488, 488}, Dist: "normal", Scale: 1.0},
+					},
+				},
+				{
+					Name: "batch2_488",
+					Seed: 602,
+					Inputs: []TensorInputSpec{
+						{Name: "x", DType: "float32", Shape: []int{2, 3, 488, 488}, Dist: "normal", Scale: 1.0},
+					},
+				},
+			},
+		},
+	},
+	{
+		Name:     "pp-formulanet-plus-m",
+		Family:   "tensor",
+		RepoID:   "opendatalab/MinerU-4_models_onnx",
+		SizeTier: "medium",
+		Tags:     []string{"vision", "ocr", "formula", "loop", "fp32", "mineru", "dynamic"},
+		Variants: []presetVariant{
+			{
+				Name:     "default",
+				ONNXFile: "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx",
+				ModelOptions: &ModelOptions{
+					SkipBackends: []string{"xla", "onnx"},
+				},
+			},
+		},
+		TensorSpec: &TensorSpec{
+			DynamicAxes: map[string][]string{
+				"encoder/image": {"batch", "", "", ""},
+			},
+			Cases: []TensorCase{
+				{
+					Name: "batch1_384",
+					Seed: 701,
+					Inputs: []TensorInputSpec{
+						{Name: "encoder/image", DType: "float32", Shape: []int{1, 1, 384, 384}, Dist: "formula_384"},
+					},
+				},
+				{
+					Name: "batch2_384",
+					Seed: 702,
+					Inputs: []TensorInputSpec{
+						{Name: "encoder/image", DType: "float32", Shape: []int{2, 1, 384, 384}, Dist: "formula_384"},
+					},
+				},
+			},
+		},
+	},
+	{
 		Name:     "dino-vits16",
 		Family:   "tensor",
 		RepoID:   "Xenova/dino-vits16",
@@ -617,7 +714,19 @@ func main() {
 	}
 	defer func() { _ = ort.DestroyEnvironment() }()
 	ortVersion := ort.GetVersion()
-	fmt.Printf("Using ONNX Runtime %s (%s)\n", ortVersion, ortLib)
+	provider, err := normalizeProvider(*flagProvider)
+	if err != nil {
+		fatalf("%v", err)
+	}
+	bcfg := benchConfig{
+		Provider:   provider,
+		Enabled:    *flagBench || *flagBenchOnly,
+		BenchOnly:  *flagBenchOnly,
+		Warmup:     max(*flagWarmup, 0),
+		Iters:      max(*flagBenchIters, 1),
+		ORTVersion: ortVersion,
+	}
+	fmt.Printf("Using ONNX Runtime %s [%s] (%s)\n", ortVersion, providerLabel(provider), ortLib)
 
 	sharedPath := filepath.Join(*flagTestdataDir, "reference_sentences.json")
 	sharedData, err := os.ReadFile(sharedPath)
@@ -634,12 +743,20 @@ func main() {
 		fatalf("no presets matched %q", *flagPreset)
 	}
 
+	var summaryRows []benchSummaryRow
 	for _, p := range selected {
-		fmt.Printf("\n=== Generating %s (%s) ===\n", p.Name, p.RepoID)
-		if err := generatePreset(p, &shared, ortVersion); err != nil {
+		action := "Generating"
+		if bcfg.BenchOnly {
+			action = "Benchmarking"
+		}
+		fmt.Printf("\n=== %s %s (%s) [%s] ===\n", action, p.Name, p.RepoID, providerLabel(provider))
+		rows, err := generatePreset(p, &shared, bcfg)
+		if err != nil {
 			fatalf("preset %s failed: %v", p.Name, err)
 		}
+		summaryRows = append(summaryRows, rows...)
 	}
+	printBenchSummary(summaryRows)
 }
 
 func selectPresets(raw string) []presetDef {
@@ -659,13 +776,15 @@ func selectPresets(raw string) []presetDef {
 	return out
 }
 
-func generatePreset(p presetDef, shared *SharedSentences, ortVersion string) error {
+func generatePreset(p presetDef, shared *SharedSentences, bcfg benchConfig) ([]benchSummaryRow, error) {
 	repo := hub.New(p.RepoID)
-	if tok := os.Getenv("HF_TOKEN"); tok != "" {
-		repo.WithAuth(tok)
+	if repo.Provider() == hub.ProviderHuggingFace {
+		if tok := os.Getenv("HF_TOKEN"); tok != "" {
+			repo.WithAuth(tok)
+		}
 	}
 	if err := repo.DownloadInfo(false); err != nil {
-		return fmt.Errorf("DownloadInfo(%s): %w", p.RepoID, err)
+		return nil, fmt.Errorf("DownloadInfo(%s): %w", p.RepoID, err)
 	}
 	commitHash := ""
 	if info := repo.Info(); info != nil {
@@ -674,34 +793,58 @@ func generatePreset(p presetDef, shared *SharedSentences, ortVersion string) err
 
 	outDir := filepath.Join(*flagTestdataDir, p.Name)
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return err
+		return nil, err
+	}
+	specPath := filepath.Join(outDir, "spec.json")
+	existingSpec, existingErr := loadExistingSpec(specPath)
+	if bcfg.BenchOnly && existingErr != nil {
+		return nil, fmt.Errorf("-bench_only requires existing %s: %w", specPath, existingErr)
 	}
 
-	spec := ModelSpec{
-		Name:     p.Name,
-		Family:   p.Family,
-		RepoID:   p.RepoID,
-		Revision: commitHash,
-		SizeTier: p.SizeTier,
-		Tags:     p.Tags,
-		Provenance: Provenance{
-			Generator:      "modeltests/internal/generators/ort",
-			Command:        fmt.Sprintf("GOWORK=off go run ./modeltests/internal/generators/ort -preset=%s", p.Name),
-			RuntimeVersion: fmt.Sprintf("onnxruntime %s (CPU)", ortVersion),
-			GeneratedAt:    time.Now().UTC().Format(time.RFC3339),
-		},
+	existingBenchByVariant := make(map[string]map[string]*ORTBenchmark)
+	if existingSpec != nil {
+		for _, ev := range existingSpec.Variants {
+			if len(ev.ORTBenchmarks) > 0 {
+				cp := make(map[string]*ORTBenchmark, len(ev.ORTBenchmarks))
+				for k, v := range ev.ORTBenchmarks {
+					cp[k] = v
+				}
+				existingBenchByVariant[ev.Name] = cp
+			}
+		}
 	}
 
-	for _, pv := range p.Variants {
+	var spec ModelSpec
+	if bcfg.BenchOnly {
+		spec = *existingSpec
+	} else {
+		spec = ModelSpec{
+			Name:     p.Name,
+			Family:   p.Family,
+			RepoID:   p.RepoID,
+			Revision: commitHash,
+			SizeTier: p.SizeTier,
+			Tags:     p.Tags,
+			Provenance: Provenance{
+				Generator:      "modeltests/internal/generators/ort",
+				Command:        fmt.Sprintf("GOWORK=off go run ./modeltests/internal/generators/ort -preset=%s", p.Name),
+				RuntimeVersion: fmt.Sprintf("onnxruntime %s (%s)", bcfg.ORTVersion, providerLabel(bcfg.Provider)),
+				GeneratedAt:    time.Now().UTC().Format(time.RFC3339),
+			},
+		}
+	}
+
+	var summaryRows []benchSummaryRow
+	for vi, pv := range p.Variants {
 		onnxPath, err := repo.DownloadFile(pv.ONNXFile)
 		if err != nil {
-			return fmt.Errorf("DownloadFile(%s): %w", pv.ONNXFile, err)
+			return nil, fmt.Errorf("DownloadFile(%s): %w", pv.ONNXFile, err)
 		}
 		fmt.Printf("  variant=%s file=%s\n", pv.Name, pv.ONNXFile)
 
 		inInfos, outInfos, err := ort.GetInputOutputInfo(onnxPath)
 		if err != nil {
-			return fmt.Errorf("GetInputOutputInfo(%s): %w", onnxPath, err)
+			return nil, fmt.Errorf("GetInputOutputInfo(%s): %w", onnxPath, err)
 		}
 		inNames := make([]string, len(inInfos))
 		for i, info := range inInfos {
@@ -715,41 +858,80 @@ func generatePreset(p presetDef, shared *SharedSentences, ortVersion string) err
 		}
 
 		vSpec := VariantSpec{
-			Name:         pv.Name,
-			ONNXFile:     pv.ONNXFile,
-			ModelOptions: pv.ModelOptions,
+			Name:          pv.Name,
+			ONNXFile:      pv.ONNXFile,
+			ModelOptions:  pv.ModelOptions,
+			ORTBenchmarks: existingBenchByVariant[pv.Name],
 		}
 
+		var benchRes *ORTBenchmark
 		switch p.Family {
 		case "text":
-			ts, err := generateTextVariant(repo, onnxPath, outDir, pv, p, inNames, outNames, shared)
+			ts, bRes, err := generateTextVariant(repo, onnxPath, outDir, pv, p, inNames, outNames, shared, bcfg)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			vSpec.Text = ts
+			benchRes = bRes
 		case "tensor":
-			ts, err := generateTensorVariant(onnxPath, outDir, pv, p, inInfos, outInfos)
+			ts, bRes, err := generateTensorVariant(onnxPath, outDir, pv, p, inInfos, outInfos, bcfg)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			vSpec.Tensor = ts
+			benchRes = bRes
 		default:
-			return fmt.Errorf("unsupported family %q", p.Family)
+			return nil, fmt.Errorf("unsupported family %q", p.Family)
 		}
-		spec.Variants = append(spec.Variants, vSpec)
+
+		if benchRes != nil {
+			if vSpec.ORTBenchmarks == nil {
+				vSpec.ORTBenchmarks = make(map[string]*ORTBenchmark)
+			}
+			vSpec.ORTBenchmarks[bcfg.Provider] = benchRes
+			caseNames := make([]string, 0, len(benchRes.Cases))
+			for cname := range benchRes.Cases {
+				caseNames = append(caseNames, cname)
+			}
+			slices.Sort(caseNames)
+			for _, cname := range caseNames {
+				summaryRows = append(summaryRows, benchSummaryRow{
+					Model:    p.Name,
+					Variant:  pv.Name,
+					Provider: bcfg.Provider,
+					Case:     cname,
+					Stats:    benchRes.Cases[cname],
+				})
+			}
+		}
+
+		if bcfg.BenchOnly {
+			matched := false
+			for idx := range spec.Variants {
+				if spec.Variants[idx].Name == pv.Name {
+					spec.Variants[idx].ORTBenchmarks = vSpec.ORTBenchmarks
+					matched = true
+					break
+				}
+			}
+			if !matched && vi < len(spec.Variants) {
+				spec.Variants[vi].ORTBenchmarks = vSpec.ORTBenchmarks
+			}
+		} else {
+			spec.Variants = append(spec.Variants, vSpec)
+		}
 	}
 
 	specBytes, err := json.MarshalIndent(spec, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	specBytes = append(specBytes, '\n')
-	specPath := filepath.Join(outDir, "spec.json")
 	if err := os.WriteFile(specPath, specBytes, 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	fmt.Printf("  wrote %s\n", specPath)
-	return nil
+	return summaryRows, nil
 }
 
 func generateTextVariant(
@@ -759,10 +941,11 @@ func generateTextVariant(
 	p presetDef,
 	inNames, outNames []string,
 	shared *SharedSentences,
-) (*TextSpec, error) {
+	bcfg benchConfig,
+) (*TextSpec, *ORTBenchmark, error) {
 	tok, err := tokenizers.New(repo)
 	if err != nil {
-		return nil, fmt.Errorf("loading tokenizer for %s: %w", p.RepoID, err)
+		return nil, nil, fmt.Errorf("loading tokenizer for %s: %w", p.RepoID, err)
 	}
 	padID := int64(0)
 	if id, err := tok.SpecialTokenID(api.TokPad); err == nil {
@@ -774,13 +957,13 @@ func generateTextVariant(
 		targetOut = outNames[0]
 	}
 	if !slices.Contains(outNames, targetOut) {
-		return nil, fmt.Errorf("output %q not found in model outputs %v", targetOut, outNames)
+		return nil, nil, fmt.Errorf("output %q not found in model outputs %v", targetOut, outNames)
 	}
 
 	hasTokenTypes := slices.Contains(inNames, "token_type_ids")
-	session, err := ort.NewDynamicAdvancedSession(onnxPath, inNames, []string{targetOut}, nil)
+	session, err := newORTSession(onnxPath, inNames, []string{targetOut}, bcfg.Provider)
 	if err != nil {
-		return nil, fmt.Errorf("NewDynamicAdvancedSession: %w", err)
+		return nil, nil, fmt.Errorf("newORTSession(%s): %w", bcfg.Provider, err)
 	}
 	defer func() { _ = session.Destroy() }()
 
@@ -826,51 +1009,53 @@ func generateTextVariant(
 		Tolerances:         pv.Tolerances,
 	}
 
-	// 1. Run single-sentence inference for every sentence.
+	// 1. Run single-sentence inference for every sentence (unless -bench_only).
 	var allEmbeddings []float32
 	var allSingleLogits []float32
-	for i := range cases {
-		c := &cases[i]
-		seqLen := int64(len(c.InputIDs))
-		outData, outShape, err := runTextORT(session, inNames, 1, seqLen, c.InputIDs, c.AttentionMask, c.TokenTypeIDs)
-		if err != nil {
-			return nil, fmt.Errorf("single sentence %d: %w", i, err)
-		}
-		switch p.TextTask {
-		case "embed":
-			if len(outShape) != 3 {
-				return nil, fmt.Errorf("embed output %q expected rank 3, got %v", targetOut, outShape)
+	if !bcfg.BenchOnly {
+		for i := range cases {
+			c := &cases[i]
+			seqLen := int64(len(c.InputIDs))
+			outData, outShape, err := runTextORT(session, inNames, 1, seqLen, c.InputIDs, c.AttentionMask, c.TokenTypeIDs)
+			if err != nil {
+				return nil, nil, fmt.Errorf("single sentence %d: %w", i, err)
 			}
-			dim := outShape[2]
-			ts.EmbeddingDim = dim
-			emb := meanPoolAndL2Normalize(outData, c.AttentionMask, 1, int(seqLen), dim)
-			allEmbeddings = append(allEmbeddings, emb...)
-		case "logits":
-			c.OutputShape = outShape
-			allSingleLogits = append(allSingleLogits, outData...)
-		default:
-			return nil, fmt.Errorf("unknown text task %q", p.TextTask)
+			switch p.TextTask {
+			case "embed":
+				if len(outShape) != 3 {
+					return nil, nil, fmt.Errorf("embed output %q expected rank 3, got %v", targetOut, outShape)
+				}
+				dim := outShape[2]
+				ts.EmbeddingDim = dim
+				emb := meanPoolAndL2Normalize(outData, c.AttentionMask, 1, int(seqLen), dim)
+				allEmbeddings = append(allEmbeddings, emb...)
+			case "logits":
+				c.OutputShape = outShape
+				allSingleLogits = append(allSingleLogits, outData...)
+			default:
+				return nil, nil, fmt.Errorf("unknown text task %q", p.TextTask)
+			}
+		}
+		ts.Cases = cases
+
+		if p.TextTask == "embed" {
+			embFile := fmt.Sprintf("embeddings%s.f32", suffix)
+			if err := writeF32File(filepath.Join(outDir, embFile), allEmbeddings); err != nil {
+				return nil, nil, err
+			}
+			ts.EmbeddingsFile = embFile
+			fmt.Printf("    wrote %s (%d sentences x %d dims)\n", embFile, len(cases), ts.EmbeddingDim)
+		} else {
+			singleFile := fmt.Sprintf("logits_single%s.f32", suffix)
+			if err := writeF32File(filepath.Join(outDir, singleFile), allSingleLogits); err != nil {
+				return nil, nil, err
+			}
+			ts.SingleLogitsFile = singleFile
+			fmt.Printf("    wrote %s (%d floats)\n", singleFile, len(allSingleLogits))
 		}
 	}
-	ts.Cases = cases
 
-	if p.TextTask == "embed" {
-		embFile := fmt.Sprintf("embeddings%s.f32", suffix)
-		if err := writeF32File(filepath.Join(outDir, embFile), allEmbeddings); err != nil {
-			return nil, err
-		}
-		ts.EmbeddingsFile = embFile
-		fmt.Printf("    wrote %s (%d sentences x %d dims)\n", embFile, len(cases), ts.EmbeddingDim)
-	} else {
-		singleFile := fmt.Sprintf("logits_single%s.f32", suffix)
-		if err := writeF32File(filepath.Join(outDir, singleFile), allSingleLogits); err != nil {
-			return nil, err
-		}
-		ts.SingleLogitsFile = singleFile
-		fmt.Printf("    wrote %s (%d floats)\n", singleFile, len(allSingleLogits))
-	}
-
-	// 2. Run padded batch inference across all sentences.
+	// 2. Build padded batch tensors and run batch inference (unless -bench_only).
 	batchSize := len(cases)
 	bIDs := make([]int64, batchSize*maxLen)
 	bMask := make([]int64, batchSize*maxLen)
@@ -885,40 +1070,54 @@ func generateTextVariant(
 			copy(bTypes[i*maxLen:], c.TokenTypeIDs)
 		}
 	}
-	batchData, batchShape, err := runTextORT(session, inNames, int64(batchSize), int64(maxLen), bIDs, bMask, bTypes)
-	if err != nil {
-		return nil, fmt.Errorf("batch inference: %w", err)
-	}
-	if p.TextTask == "embed" {
-		// Save ORT's own batched embeddings as ground truth for embed_batch (important for
-		// DynamicQuantizeLinear models where per-tensor min/max differs between B=1 and B=N).
-		batchEmb := meanPoolAndL2Normalize(batchData, bMask, batchSize, maxLen, ts.EmbeddingDim)
-		maxDiff := 0.0
-		for i := range batchEmb {
-			if d := math.Abs(float64(batchEmb[i] - allEmbeddings[i])); d > maxDiff {
-				maxDiff = d
-			}
+	if !bcfg.BenchOnly {
+		batchData, batchShape, err := runTextORT(session, inNames, int64(batchSize), int64(maxLen), bIDs, bMask, bTypes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("batch inference: %w", err)
 		}
-		if maxDiff > 1e-5 {
-			batchEmbFile := fmt.Sprintf("embeddings_batch%s.f32", suffix)
-			if err := writeF32File(filepath.Join(outDir, batchEmbFile), batchEmb); err != nil {
-				return nil, err
+		if p.TextTask == "embed" {
+			// Save ORT's own batched embeddings as ground truth for embed_batch (important for
+			// DynamicQuantizeLinear models where per-tensor min/max differs between B=1 and B=N).
+			batchEmb := meanPoolAndL2Normalize(batchData, bMask, batchSize, maxLen, ts.EmbeddingDim)
+			maxDiff := 0.0
+			for i := range batchEmb {
+				if d := math.Abs(float64(batchEmb[i] - allEmbeddings[i])); d > maxDiff {
+					maxDiff = d
+				}
 			}
-			ts.BatchEmbeddingsFile = batchEmbFile
-			fmt.Printf("    wrote %s (ORT single-vs-batch max_abs_diff=%.3e)\n", batchEmbFile, maxDiff)
+			if maxDiff > 1e-5 {
+				batchEmbFile := fmt.Sprintf("embeddings_batch%s.f32", suffix)
+				if err := writeF32File(filepath.Join(outDir, batchEmbFile), batchEmb); err != nil {
+					return nil, nil, err
+				}
+				ts.BatchEmbeddingsFile = batchEmbFile
+				fmt.Printf("    wrote %s (ORT single-vs-batch max_abs_diff=%.3e)\n", batchEmbFile, maxDiff)
+			} else {
+				fmt.Printf("    ORT single-vs-batch embedding max_abs_diff=%.3e\n", maxDiff)
+			}
 		} else {
-			fmt.Printf("    ORT single-vs-batch embedding max_abs_diff=%.3e\n", maxDiff)
+			batchFile := fmt.Sprintf("logits_batch%s.f32", suffix)
+			if err := writeF32File(filepath.Join(outDir, batchFile), batchData); err != nil {
+				return nil, nil, err
+			}
+			ts.BatchLogitsFile = batchFile
+			ts.BatchLogitsShape = batchShape
+			fmt.Printf("    wrote %s shape=%v (%d floats)\n", batchFile, batchShape, len(batchData))
 		}
-	} else {
-		batchFile := fmt.Sprintf("logits_batch%s.f32", suffix)
-		if err := writeF32File(filepath.Join(outDir, batchFile), batchData); err != nil {
-			return nil, err
-		}
-		ts.BatchLogitsFile = batchFile
-		ts.BatchLogitsShape = batchShape
-		fmt.Printf("    wrote %s shape=%v (%d floats)\n", batchFile, batchShape, len(batchData))
 	}
-	return ts, nil
+
+	var benchRes *ORTBenchmark
+	if bcfg.Enabled {
+		var err error
+		benchRes, err = benchTextVariant(session, inNames, cases, maxLen, bIDs, bMask, bTypes, bcfg)
+		if err != nil {
+			return nil, nil, fmt.Errorf("benchmarking text variant: %w", err)
+		}
+		fmt.Printf("    bench[%s]: single_all=%.3fms batch=%.3fms total=%.3fms (warmup=%d, iters=%d)\n",
+			bcfg.Provider, benchRes.Cases["single_all"].MedianMs, benchRes.Cases["batch"].MedianMs,
+			benchRes.TotalMedianMs, bcfg.Warmup, bcfg.Iters)
+	}
+	return ts, benchRes, nil
 }
 
 func runTextORT(
@@ -1019,7 +1218,8 @@ func generateTensorVariant(
 	pv presetVariant,
 	p presetDef,
 	inInfos, outInfos []ort.InputOutputInfo,
-) (*TensorSpec, error) {
+	bcfg benchConfig,
+) (*TensorSpec, *ORTBenchmark, error) {
 	inNames := make([]string, len(inInfos))
 	for i, info := range inInfos {
 		inNames[i] = info.Name
@@ -1029,9 +1229,9 @@ func generateTensorVariant(
 		outNames[i] = info.Name
 	}
 
-	session, err := ort.NewDynamicAdvancedSession(onnxPath, inNames, outNames, nil)
+	session, err := newORTSession(onnxPath, inNames, outNames, bcfg.Provider)
 	if err != nil {
-		return nil, fmt.Errorf("NewDynamicAdvancedSession: %w", err)
+		return nil, nil, fmt.Errorf("newORTSession(%s): %w", bcfg.Provider, err)
 	}
 	defer func() { _ = session.Destroy() }()
 
@@ -1045,8 +1245,27 @@ func generateTensorVariant(
 		Tolerances:  pv.Tolerances,
 	}
 
+	var benchRes *ORTBenchmark
+	if bcfg.Enabled {
+		benchRes = &ORTBenchmark{
+			Provider:       bcfg.Provider,
+			RuntimeVersion: fmt.Sprintf("onnxruntime %s (%s)", bcfg.ORTVersion, providerLabel(bcfg.Provider)),
+			WarmupRuns:     bcfg.Warmup,
+			BenchIters:     bcfg.Iters,
+			Cases:          make(map[string]BenchStats, len(p.TensorSpec.Cases)),
+			MeasuredAt:     time.Now().UTC().Format(time.RFC3339),
+		}
+	}
+
 	for _, cDef := range p.TensorSpec.Cases {
 		inVals := make([]ort.Value, len(inNames))
+		destroyInputs := func() {
+			for _, v := range inVals {
+				if v != nil {
+					_ = v.Destroy()
+				}
+			}
+		}
 		inputByName := make(map[string]TensorInputSpec, len(cDef.Inputs))
 		for _, inp := range cDef.Inputs {
 			inputByName[inp.Name] = inp
@@ -1055,92 +1274,108 @@ func generateTensorVariant(
 		for i, name := range inNames {
 			inp, ok := inputByName[name]
 			if !ok {
-				return nil, fmt.Errorf("case %q missing input %q", cDef.Name, name)
+				destroyInputs()
+				return nil, nil, fmt.Errorf("case %q missing input %q", cDef.Name, name)
 			}
 			val, err := makeORTInputTensor(inp, rng)
 			if err != nil {
-				return nil, fmt.Errorf("case %q input %q: %w", cDef.Name, name, err)
+				destroyInputs()
+				return nil, nil, fmt.Errorf("case %q input %q: %w", cDef.Name, name, err)
 			}
 			inVals[i] = val
 		}
 
-		outVals := make([]ort.Value, len(outNames))
-		runErr := session.Run(inVals, outVals)
-		for _, v := range inVals {
-			if v != nil {
-				_ = v.Destroy()
+		if !bcfg.BenchOnly {
+			outVals := make([]ort.Value, len(outNames))
+			if runErr := session.Run(inVals, outVals); runErr != nil {
+				destroyInputs()
+				return nil, nil, fmt.Errorf("case %q session.Run: %w", cDef.Name, runErr)
 			}
-		}
-		if runErr != nil {
-			return nil, fmt.Errorf("case %q session.Run: %w", cDef.Name, runErr)
+
+			tc := TensorCase{
+				Name:   cDef.Name,
+				Seed:   cDef.Seed,
+				Inputs: cDef.Inputs,
+			}
+			for oi, ov := range outVals {
+				s64 := ov.GetShape()
+				shape := make([]int, len(s64))
+				for j, d := range s64 {
+					shape[j] = int(d)
+				}
+				switch t := ov.(type) {
+				case *ort.Tensor[float32]:
+					data := t.GetData()
+					stats := computeStatsF32(data)
+					stride := 1
+					saved := data
+					if len(data) > maxFullOutputElements {
+						stride = (len(data) + 4095) / 4096
+						saved = make([]float32, 0, (len(data)+stride-1)/stride)
+						for idx := 0; idx < len(data); idx += stride {
+							saved = append(saved, data[idx])
+						}
+					}
+					file := fmt.Sprintf("%s_out%d%s.f32", cDef.Name, oi, suffix)
+					if err := writeF32File(filepath.Join(outDir, file), saved); err != nil {
+						_ = ov.Destroy()
+						destroyInputs()
+						return nil, nil, err
+					}
+					oSpec := TensorOutputSpec{
+						Name:  outNames[oi],
+						DType: "float32",
+						Shape: shape,
+						File:  file,
+						Stats: &stats,
+					}
+					if stride > 1 {
+						oSpec.SampleStride = stride
+					}
+					tc.Outputs = append(tc.Outputs, oSpec)
+					fmt.Printf("    case=%s out[%d]=%s float32 shape=%v saved=%d (stride=%d)\n",
+						cDef.Name, oi, outNames[oi], shape, len(saved), stride)
+				case *ort.Tensor[int64]:
+					data := t.GetData()
+					file := fmt.Sprintf("%s_out%d%s.i64", cDef.Name, oi, suffix)
+					if err := writeI64File(filepath.Join(outDir, file), data); err != nil {
+						_ = ov.Destroy()
+						destroyInputs()
+						return nil, nil, err
+					}
+					tc.Outputs = append(tc.Outputs, TensorOutputSpec{
+						Name:  outNames[oi],
+						DType: "int64",
+						Shape: shape,
+						File:  file,
+					})
+					fmt.Printf("    case=%s out[%d]=%s int64 shape=%v vals=%v\n",
+						cDef.Name, oi, outNames[oi], shape, data)
+				default:
+					_ = ov.Destroy()
+					destroyInputs()
+					return nil, nil, fmt.Errorf("case %q out[%d]=%s unsupported ORT tensor type %T", cDef.Name, oi, outNames[oi], ov)
+				}
+				_ = ov.Destroy()
+			}
+			ts.Cases = append(ts.Cases, tc)
 		}
 
-		tc := TensorCase{
-			Name:   cDef.Name,
-			Seed:   cDef.Seed,
-			Inputs: cDef.Inputs,
-		}
-		for oi, ov := range outVals {
-			s64 := ov.GetShape()
-			shape := make([]int, len(s64))
-			for j, d := range s64 {
-				shape[j] = int(d)
+		if bcfg.Enabled {
+			stats, err := benchTensorCase(session, inVals, len(outNames), bcfg.Warmup, bcfg.Iters)
+			destroyInputs()
+			if err != nil {
+				return nil, nil, fmt.Errorf("case %q bench: %w", cDef.Name, err)
 			}
-			switch t := ov.(type) {
-			case *ort.Tensor[float32]:
-				data := t.GetData()
-				stats := computeStatsF32(data)
-				stride := 1
-				saved := data
-				if len(data) > maxFullOutputElements {
-					stride = (len(data) + 4095) / 4096
-					saved = make([]float32, 0, (len(data)+stride-1)/stride)
-					for idx := 0; idx < len(data); idx += stride {
-						saved = append(saved, data[idx])
-					}
-				}
-				file := fmt.Sprintf("%s_out%d%s.f32", cDef.Name, oi, suffix)
-				if err := writeF32File(filepath.Join(outDir, file), saved); err != nil {
-					_ = ov.Destroy()
-					return nil, err
-				}
-				oSpec := TensorOutputSpec{
-					Name:  outNames[oi],
-					DType: "float32",
-					Shape: shape,
-					File:  file,
-					Stats: &stats,
-				}
-				if stride > 1 {
-					oSpec.SampleStride = stride
-				}
-				tc.Outputs = append(tc.Outputs, oSpec)
-				fmt.Printf("    case=%s out[%d]=%s float32 shape=%v saved=%d (stride=%d)\n",
-					cDef.Name, oi, outNames[oi], shape, len(saved), stride)
-			case *ort.Tensor[int64]:
-				data := t.GetData()
-				file := fmt.Sprintf("%s_out%d%s.i64", cDef.Name, oi, suffix)
-				if err := writeI64File(filepath.Join(outDir, file), data); err != nil {
-					_ = ov.Destroy()
-					return nil, err
-				}
-				tc.Outputs = append(tc.Outputs, TensorOutputSpec{
-					Name:  outNames[oi],
-					DType: "int64",
-					Shape: shape,
-					File:  file,
-				})
-				fmt.Printf("    case=%s out[%d]=%s int64 shape=%v vals=%v\n",
-					cDef.Name, oi, outNames[oi], shape, data)
-			default:
-				_ = ov.Destroy()
-				return nil, fmt.Errorf("case %q out[%d]=%s unsupported ORT tensor type %T", cDef.Name, oi, outNames[oi], ov)
-			}
-			_ = ov.Destroy()
+			benchRes.Cases[cDef.Name] = stats
+			benchRes.TotalMedianMs = math.Round((benchRes.TotalMedianMs+stats.MedianMs)*1000) / 1000
+			fmt.Printf("    bench[%s] case=%s: median=%.3fms min=%.3fms mean=%.3fms (warmup=%d, iters=%d)\n",
+				bcfg.Provider, cDef.Name, stats.MedianMs, stats.MinMs, stats.MeanMs, bcfg.Warmup, bcfg.Iters)
+		} else {
+			destroyInputs()
 		}
-		ts.Cases = append(ts.Cases, tc)
 	}
-	return ts, nil
+	return ts, benchRes, nil
 }
 
 func makeORTInputTensor(spec TensorInputSpec, rng *rand.Rand) (ort.Value, error) {
@@ -1193,8 +1428,61 @@ func fillFloat32(data []float32, dist string, scale float64, rng *rand.Rand) {
 			s := samples[r%len(samples)]
 			copy(data[r*4:], s[:])
 		}
+	case "formula_384":
+		fillFormula384(data)
 	default:
 		panic(fmt.Sprintf("unknown input distribution %q", dist))
+	}
+}
+
+// fillFormula384 renders deterministic 384x384 grayscale math-formula images (+1 background, -1 ink)
+// so autoregressive formula OCR models (e.g., PP-FormulaNet_plus-M) terminate cleanly with EOS in a
+// realistic number of decoding steps. Alternating batch slots render a fraction "(1+x)/(2+y)" (~24
+// tokens) and a horizontal bar (~4 tokens) to exercise mixed-length batched EOS padding.
+// MUST stay bit-identical to modeltests/tensor_test.go's fillFormula384.
+func fillFormula384(data []float32) {
+	const w, h = 384, 384
+	const imgSize = w * h
+	drawRect := func(img []float32, x0, y0, x1, y1 int) {
+		for y := max(0, y0); y < min(h, y1); y++ {
+			for x := max(0, x0); x < min(w, x1); x++ {
+				img[y*w+x] = -1.0
+			}
+		}
+	}
+	glyphs := map[rune][7]string{
+		'1': {"..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."},
+		'2': {".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"},
+		'+': {".....", "..#..", "..#..", "#####", "..#..", "..#..", "....."},
+		'x': {".....", ".....", "#...#", ".#.#.", "..#..", ".#.#.", "#...#"},
+		'y': {".....", ".....", "#...#", "#...#", ".####", "....#", ".###."},
+	}
+	drawGlyph := func(img []float32, ox, oy, px int, ch rune) {
+		for r, row := range glyphs[ch] {
+			for c := range len(row) {
+				if row[c] == '#' {
+					drawRect(img, ox+c*px, oy+r*px, ox+(c+1)*px, oy+(r+1)*px)
+				}
+			}
+		}
+	}
+	for b := 0; (b+1)*imgSize <= len(data); b++ {
+		img := data[b*imgSize : (b+1)*imgSize]
+		for i := range img {
+			img[i] = 1.0
+		}
+		if b%2 == 0 {
+			const px = 7
+			for i, ch := range "1+x" {
+				drawGlyph(img, 120+i*6*px, 110, px, ch)
+			}
+			drawRect(img, 100, 185, 284, 194)
+			for i, ch := range "2+y" {
+				drawGlyph(img, 120+i*6*px, 215, px, ch)
+			}
+		} else {
+			drawRect(img, 120, 180, 264, 204)
+		}
 	}
 }
 

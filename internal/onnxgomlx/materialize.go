@@ -229,6 +229,17 @@ func (m *Model) recursiveNonConstantDependencies(name string, visitedNodes sets.
 			return nonConstInputs, variables, contextNodes
 		}
 	}
+	if node.OpType == "Slice" {
+		if xName, constT, hasDynamic, handled := m.inspectSliceFromShape(node, convertedOutputs); handled {
+			if constT != nil {
+				constT.FinalizeAll()
+			}
+			if hasDynamic {
+				nonConstInputs = append(nonConstInputs, xName)
+			}
+			return nonConstInputs, variables, contextNodes
+		}
+	}
 	for _, input := range node.Input {
 		if input == "" || visitedNodes.Has(input) {
 			continue
@@ -443,6 +454,19 @@ func (m *Model) recursiveMaterializeConstantExpression(nodeOutputName string, g 
 			return
 		}
 	}
+	if onnxNode.OpType == "Slice" {
+		if xName, constT, hasDynamic, handled := m.inspectSliceFromShape(onnxNode, convertedOutputs); handled {
+			if hasDynamic || constT == nil {
+				if constT != nil {
+					constT.FinalizeAll()
+				}
+				exceptions.Panicf("Slice(%q) depends on runtime dimensions of %q", onnxNode.Name, xName)
+			}
+			defer constT.FinalizeAll()
+			constConvertedOutputs[nodeOutputName] = ConstTensor(g, constT)
+			return
+		}
+	}
 
 	// Recursively converts the inputs of the onnxNode:
 	for _, inputName := range onnxNode.Input {
@@ -581,4 +605,151 @@ func (m *Model) inspectGatherFromShape(node *protos.NodeProto, convertedOutputs 
 		outVals[i] = int64(sliceDims[idx])
 	}
 	return xName, tensors.FromFlatDataAndDimensions(outVals, idxT.Shape().Dimensions...), false, true
+}
+
+// InspectSliceFromShape checks whether node is a Slice(Shape(x), const_starts, const_ends, ...)
+// along axis 0/-1.
+//
+// Like InspectGatherFromShape, this allows extracting statically known axes as constants even
+// when other axes of x are dynamic (-1).
+// If handled is true and hasDynamic is false, constResult (when non-nil) holds the newly allocated
+// 1D Int64 result tensor (which the caller owns and must FinalizeAll).
+func (m *Model) InspectSliceFromShape(node *protos.NodeProto, convertedOutputs map[string]*Node) (xName string, constResult *tensors.Tensor, hasDynamic, handled bool) {
+	return m.inspectSliceFromShape(node, convertedOutputs)
+}
+
+func (m *Model) inspectSliceFromShape(node *protos.NodeProto, convertedOutputs map[string]*Node) (xName string, constResult *tensors.Tensor, hasDynamic, handled bool) {
+	if m == nil || node == nil || node.OpType != "Slice" || len(node.Input) < 1 || node.Input[0] == "" {
+		return "", nil, false, false
+	}
+	shapeNode := m.NodeOutputToNode[node.Input[0]]
+	if shapeNode == nil || shapeNode.OpType != "Shape" || len(shapeNode.Input) == 0 || shapeNode.Input[0] == "" {
+		return "", nil, false, false
+	}
+	xName = shapeNode.Input[0]
+
+	var starts, ends []int64
+	axes := []int{0}
+	steps := []int{1}
+
+	if m.GetOpsetVersion(10) < 10 {
+		starts = GetInt64sAttrOr(node, "starts", nil)
+		ends = GetInt64sAttrOr(node, "ends", nil)
+		if len(starts) == 0 || len(ends) == 0 {
+			return "", nil, false, false
+		}
+		if attrAxes := GetIntsAttrOr(node, "axes", nil); len(attrAxes) > 0 {
+			axes = attrAxes
+		}
+	} else {
+		if len(node.Input) < 3 || node.Input[1] == "" || node.Input[2] == "" {
+			return "", nil, false, false
+		}
+		startsT, ownedS, ok := m.evalConstantTensor(node.Input[1], convertedOutputs)
+		if !ok || !startsT.DType().IsInt() {
+			if ownedS && startsT != nil {
+				startsT.FinalizeAll()
+			}
+			return "", nil, false, false
+		}
+		starts = TensorToInt64s(startsT)
+		if ownedS {
+			startsT.FinalizeAll()
+		}
+
+		endsT, ownedE, ok := m.evalConstantTensor(node.Input[2], convertedOutputs)
+		if !ok || !endsT.DType().IsInt() {
+			if ownedE && endsT != nil {
+				endsT.FinalizeAll()
+			}
+			return "", nil, false, false
+		}
+		ends = TensorToInt64s(endsT)
+		if ownedE {
+			endsT.FinalizeAll()
+		}
+
+		if len(node.Input) >= 4 && node.Input[3] != "" {
+			axesT, ownedA, ok := m.evalConstantTensor(node.Input[3], convertedOutputs)
+			if !ok || !axesT.DType().IsInt() {
+				if ownedA && axesT != nil {
+					axesT.FinalizeAll()
+				}
+				return "", nil, false, false
+			}
+			axes = TensorToInts(axesT)
+			if ownedA {
+				axesT.FinalizeAll()
+			}
+		}
+		if len(node.Input) >= 5 && node.Input[4] != "" {
+			stepsT, ownedSt, ok := m.evalConstantTensor(node.Input[4], convertedOutputs)
+			if !ok || !stepsT.DType().IsInt() {
+				if ownedSt && stepsT != nil {
+					stepsT.FinalizeAll()
+				}
+				return "", nil, false, false
+			}
+			steps = TensorToInts(stepsT)
+			if ownedSt {
+				stepsT.FinalizeAll()
+			}
+		}
+	}
+
+	if len(starts) != 1 || len(ends) != 1 || len(axes) != 1 || len(steps) != 1 {
+		return "", nil, false, false
+	}
+	if axes[0] != 0 && axes[0] != -1 {
+		return "", nil, false, false
+	}
+	step := int64(steps[0])
+	if step == 0 {
+		return "", nil, false, false
+	}
+
+	inShape := m.InferShapeForName(xName)
+	if convertedOutputs != nil {
+		if convertedIn := convertedOutputs[xName]; convertedIn != nil {
+			inShape = convertedIn.Shape()
+		}
+	}
+	if inShape.Dimensions == nil {
+		if convertedOutputs == nil {
+			return xName, nil, false, true
+		}
+		return "", nil, false, false
+	}
+
+	sliceDims := shapeSliceDimensions(shapeNode, inShape.Dimensions)
+	n := int64(len(sliceDims))
+	start, end := starts[0], ends[0]
+	if start < 0 {
+		start += n
+	}
+	if end < 0 {
+		end += n
+	}
+
+	var outVals []int64
+	if step > 0 {
+		start = max(int64(0), min(start, n))
+		end = max(int64(0), min(end, n))
+		for idx := start; idx < end; idx += step {
+			if sliceDims[idx] < 0 {
+				return xName, nil, true, true
+			}
+			outVals = append(outVals, int64(sliceDims[idx]))
+		}
+	} else {
+		start = min(n-1, max(int64(0), start))
+		end = max(int64(-1), min(end, n-1))
+		for idx := start; idx > end; idx += step {
+			if sliceDims[idx] < 0 {
+				return xName, nil, true, true
+			}
+			outVals = append(outVals, int64(sliceDims[idx]))
+		}
+	}
+	return xName, tensors.FromFlatDataAndDimensions(outVals, len(outVals)), false, true
 }

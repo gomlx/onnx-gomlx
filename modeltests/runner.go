@@ -53,14 +53,33 @@ type ModelOptions struct {
 
 // VariantSpec defines one testable .onnx file within a model spec (e.g., fp32 vs qint8).
 type VariantSpec struct {
-	Name              string        `json:"name"`
-	RepoID            string        `json:"repo_id,omitempty"`
-	Revision          string        `json:"revision,omitempty"`
-	ONNXFile          string        `json:"onnx_file"`
-	ExternalDataFiles []string      `json:"external_data_files,omitempty"`
-	ModelOptions      *ModelOptions `json:"model_options,omitempty"`
-	Text              *TextSpec     `json:"text,omitempty"`
-	Tensor            *TensorSpec   `json:"tensor,omitempty"`
+	Name              string                   `json:"name"`
+	RepoID            string                   `json:"repo_id,omitempty"`
+	Revision          string                   `json:"revision,omitempty"`
+	ONNXFile          string                   `json:"onnx_file"`
+	ExternalDataFiles []string                 `json:"external_data_files,omitempty"`
+	ModelOptions      *ModelOptions            `json:"model_options,omitempty"`
+	Text              *TextSpec                `json:"text,omitempty"`
+	Tensor            *TensorSpec              `json:"tensor,omitempty"`
+	ORTBenchmarks     map[string]*ORTBenchmark `json:"ort_benchmarks,omitempty"`
+}
+
+// ORTBenchmark records warmed-up ONNX Runtime inference timings for one execution provider.
+type ORTBenchmark struct {
+	Provider       string                `json:"provider"`
+	RuntimeVersion string                `json:"runtime_version,omitempty"`
+	WarmupRuns     int                   `json:"warmup_runs"`
+	BenchIters     int                   `json:"bench_iters"`
+	TotalMedianMs  float64               `json:"total_median_ms"`
+	Cases          map[string]BenchStats `json:"cases,omitempty"`
+	MeasuredAt     string                `json:"measured_at,omitempty"`
+}
+
+// BenchStats holds per-case latency statistics in milliseconds.
+type BenchStats struct {
+	MedianMs float64 `json:"median_ms"`
+	MinMs    float64 `json:"min_ms"`
+	MeanMs   float64 `json:"mean_ms"`
 }
 
 // TextSpec configures NLP ONNX model tests (embedders, classifiers, rerankers, NER).

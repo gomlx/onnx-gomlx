@@ -1,0 +1,145 @@
+{
+  "name": "pp-formulanet-plus-m",
+  "family": "tensor",
+  "repo_id": "opendatalab/MinerU-4_models_onnx",
+  "revision": "e4fc880d61ed921c967ce796f2f9ec0956f65dce",
+  "size_tier": "medium",
+  "tags": [
+    "vision",
+    "ocr",
+    "formula",
+    "loop",
+    "fp32",
+    "mineru",
+    "dynamic"
+  ],
+  "provenance": {
+    "generator": "modeltests/internal/generators/ort",
+    "command": "GOWORK=off go run ./modeltests/internal/generators/ort -preset=pp-formulanet-plus-m",
+    "runtime_version": "onnxruntime 1.32.0 (CPU)",
+    "generated_at": "2026-12-20T19:23:31Z"
+  },
+  "variants": [
+    {
+      "name": "default",
+      "onnx_file": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx",
+      "model_options": {
+        "skip_backends": [
+          "xla",
+          "onnx"
+        ]
+      },
+      "tensor": {
+        "dynamic_axes": {
+          "encoder/image": [
+            "batch",
+            "",
+            "",
+            ""
+          ]
+        },
+        "cases": [
+          {
+            "name": "batch1_384",
+            "seed": 701,
+            "inputs": [
+              {
+                "name": "encoder/image",
+                "dtype": "float32",
+                "shape": [
+                  1,
+                  1,
+                  384,
+                  384
+                ],
+                "dist": "formula_384"
+              }
+            ],
+            "outputs": [
+              {
+                "name": "token_ids",
+                "dtype": "int64",
+                "shape": [
+                  1,
+                  24
+                ],
+                "file": "batch1_384_out0.i64"
+              }
+            ]
+          },
+          {
+            "name": "batch2_384",
+            "seed": 702,
+            "inputs": [
+              {
+                "name": "encoder/image",
+                "dtype": "float32",
+                "shape": [
+                  2,
+                  1,
+                  384,
+                  384
+                ],
+                "dist": "formula_384"
+              }
+            ],
+            "outputs": [
+              {
+                "name": "token_ids",
+                "dtype": "int64",
+                "shape": [
+                  2,
+                  24
+                ],
+                "file": "batch2_384_out0.i64"
+              }
+            ]
+          }
+        ],
+        "tolerances": {}
+      },
+      "ort_benchmarks": {
+        "cpu": {
+          "provider": "cpu",
+          "runtime_version": "onnxruntime 1.32.0 (CPU)",
+          "warmup_runs": 5,
+          "bench_iters": 10,
+          "total_median_ms": 263.242,
+          "cases": {
+            "batch1_384": {
+              "median_ms": 107.255,
+              "min_ms": 106.45,
+              "mean_ms": 108.327
+            },
+            "batch2_384": {
+              "median_ms": 155.987,
+              "min_ms": 154.52,
+              "mean_ms": 158.572
+            }
+          },
+          "measured_at": "2026-12-20T19:54:37Z"
+        },
+        "cuda": {
+          "provider": "cuda",
+          "runtime_version": "onnxruntime 1.32.0 (CUDA)",
+          "warmup_runs": 3,
+          "bench_iters": 10,
+          "total_median_ms": 52.096,
+          "cases": {
+            "batch1_384": {
+              "median_ms": 21.585,
+              "min_ms": 21.547,
+              "mean_ms": 21.58
+            },
+            "batch2_384": {
+              "median_ms": 30.511,
+              "min_ms": 30.444,
+              "mean_ms": 30.507
+            }
+          },
+          "measured_at": "2026-12-20T19:23:37Z"
+        }
+      }
+    }
+  ]
+}

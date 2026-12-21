@@ -1,0 +1,189 @@
+{
+  "name": "slanet-plus",
+  "family": "tensor",
+  "repo_id": "ms://RapidAI/RapidTable",
+  "revision": "678a61cd75a8789eab2a27639edd2d24c07cdd07",
+  "size_tier": "small",
+  "tags": [
+    "vision",
+    "ocr",
+    "table",
+    "loop",
+    "fp32",
+    "paddle"
+  ],
+  "provenance": {
+    "generator": "modeltests/internal/generators/ort",
+    "command": "GOWORK=off go run ./modeltests/internal/generators/ort -preset=slanet-plus",
+    "runtime_version": "onnxruntime 1.32.0 (CPU)",
+    "generated_at": "2026-12-20T12:51:18Z"
+  },
+  "variants": [
+    {
+      "name": "default",
+      "onnx_file": "slanet-plus.onnx",
+      "model_options": {
+        "skip_backends": [
+          "xla",
+          "onnx"
+        ],
+        "skip_dynamic": true
+      },
+      "tensor": {
+        "cases": [
+          {
+            "name": "batch1_488",
+            "seed": 601,
+            "inputs": [
+              {
+                "name": "x",
+                "dtype": "float32",
+                "shape": [
+                  1,
+                  3,
+                  488,
+                  488
+                ],
+                "dist": "normal",
+                "scale": 1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "save_infer_model/scale_0.tmp_0",
+                "dtype": "float32",
+                "shape": [
+                  1,
+                  10,
+                  8
+                ],
+                "file": "batch1_488_out0.f32",
+                "stats": {
+                  "min": 0,
+                  "max": 0.9892273545265198,
+                  "mean": 0.3787582412362099,
+                  "l2_norm": 4.505049424119922
+                }
+              },
+              {
+                "name": "save_infer_model/scale_1.tmp_0",
+                "dtype": "float32",
+                "shape": [
+                  1,
+                  10,
+                  50
+                ],
+                "file": "batch1_488_out1.f32",
+                "stats": {
+                  "min": 1.5055294098122618e-28,
+                  "max": 0.9999992847442627,
+                  "mean": 0.020000000196163485,
+                  "l2_norm": 2.905675335934568
+                }
+              }
+            ]
+          },
+          {
+            "name": "batch2_488",
+            "seed": 602,
+            "inputs": [
+              {
+                "name": "x",
+                "dtype": "float32",
+                "shape": [
+                  2,
+                  3,
+                  488,
+                  488
+                ],
+                "dist": "normal",
+                "scale": 1
+              }
+            ],
+            "outputs": [
+              {
+                "name": "save_infer_model/scale_0.tmp_0",
+                "dtype": "float32",
+                "shape": [
+                  2,
+                  18,
+                  8
+                ],
+                "file": "batch2_488_out0.f32",
+                "stats": {
+                  "min": 0,
+                  "max": 0.9942765235900879,
+                  "mean": 0.43368375994679,
+                  "l2_norm": 9.419059648350563
+                }
+              },
+              {
+                "name": "save_infer_model/scale_1.tmp_0",
+                "dtype": "float32",
+                "shape": [
+                  2,
+                  18,
+                  50
+                ],
+                "file": "batch2_488_out1.f32",
+                "stats": {
+                  "min": 1.401298464324817e-45,
+                  "max": 1,
+                  "mean": 0.020000000075378624,
+                  "l2_norm": 5.710177889530149
+                }
+              }
+            ]
+          }
+        ],
+        "tolerances": {
+          "min_cosine_sim": 0.9999,
+          "max_abs_diff": 0.02,
+          "max_mean_abs_diff": 0.001
+        }
+      },
+      "ort_benchmarks": {
+        "cpu": {
+          "provider": "cpu",
+          "runtime_version": "onnxruntime 1.32.0 (CPU)",
+          "warmup_runs": 3,
+          "bench_iters": 10,
+          "total_median_ms": 29.731,
+          "cases": {
+            "batch1_488": {
+              "median_ms": 14.92,
+              "min_ms": 8.682,
+              "mean_ms": 13.788
+            },
+            "batch2_488": {
+              "median_ms": 14.811,
+              "min_ms": 14.708,
+              "mean_ms": 14.973
+            }
+          },
+          "measured_at": "2026-12-20T13:01:37Z"
+        },
+        "cuda": {
+          "provider": "cuda",
+          "runtime_version": "onnxruntime 1.32.0 (CUDA)",
+          "warmup_runs": 3,
+          "bench_iters": 10,
+          "total_median_ms": 11.277,
+          "cases": {
+            "batch1_488": {
+              "median_ms": 3.854,
+              "min_ms": 3.816,
+              "mean_ms": 3.852
+            },
+            "batch2_488": {
+              "median_ms": 7.423,
+              "min_ms": 7.386,
+              "mean_ms": 7.423
+            }
+          },
+          "measured_at": "2026-12-20T13:01:37Z"
+        }
+      }
+    }
+  ]
+}
