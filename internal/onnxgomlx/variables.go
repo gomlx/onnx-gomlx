@@ -18,6 +18,10 @@ import (
 // VariablesToScope will create variables in the scope (within scope onnx.ModelScope) from
 // all variables present in the model initializer list.
 //
+// Non-floating-point and non-complex variables (for example, quantized integer weights, integer shape
+// tensors, or boolean flags) are created as variables with Trainable set to false so they stay in the
+// model's Store without being differentiated by optimizers.
+//
 // Call this once in your scope (typically scope = store.RootScope()), before using the model with Model.CallGraph.
 // Alternatively, if you have already checkpoint-ed your model, load the variables from a checkpoint and don't call this.
 //
@@ -34,7 +38,10 @@ func (m *Model) VariablesToScope(scope *model.Scope) error {
 			return errors.WithMessagef(err, "Model.VariablesToScope()")
 		}
 		tensorName := SafeVarName(tensorProto.Name)
-		scope.VariableWithValue(tensorName, tensor)
+		v := scope.VariableWithValue(tensorName, tensor)
+		if !tensor.DType().IsFloat() && !tensor.DType().IsComplex() {
+			v.SetTrainable(false)
+		}
 	}
 	return nil
 }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- 2026/12/21:
+  - `internal/onnxgomlx`:
+    - Updated `VariablesToScope` (`variables.go`) to mark non-floating-point and non-complex variables (e.g., quantized integer weights, integer shape tensors, boolean flags) with `SetTrainable(false)`, keeping them in `model.Store` as variables without making them trainable by optimizers. Added unit test `TestVariablesToScope` in `variables_test.go`.
+  - `docs`:
+    - Added design document `docs/ConstantsInitializersAndVariables.md` covering ONNX `Constant` nodes, `Initializer`s, GoMLX variables vs. constants, built-in filters (`FilterConstantsLikeWeights` / `FilterInitializersLikeWeights`), subgraph scoping, and in-place write-back via `ScopeToONNX`.
+
 - 2026/12/20:
   - `internal/onnxgomlx/ops`:
     - Replaced `reshapeTargetStaticDims` with recursive symbolic shape analysis (`analyzeReshapeTarget` in `reshape.go`, wired into `Reshape`, `ConstantOfShape` in `constant.go`, and `Expand` in `shape_ops.go`; tested in `dynamic_test.go`): tracks static dims, source axis references (`Shape`, `Gather(Shape)`, `Slice(Shape)`, view wrappers), positive constant multiples (`Mul(dim, k)` → deterministic shared `#onnx_scaled_<k>_<base>` axis names), provably non-negative expressions, and PyTorch's `Where(Equal([batch, -1], [-1, -1]), [1, 1], [batch, -1])` expand idiom. Eliminates redundant runtime `-1`-inference subgraphs (`ReduceProduct`/`Div`/`Max`/`Equal`/`Where`) and identity `DynamicReshape`s, preserves `"batch"`/`"seq"` across attention `Reshape` + `MatMul` + `Expand` + `ConstantOfShape` (`PP-FormulaNet_plus-M` executed ops `-52.2%` static / `-68.7%` dynamic; `go` `dynamic` `-30.3 ms` to `340.4 ms`, `cuda` `2.79×` faster `114.7 → 41.1 ms`).
