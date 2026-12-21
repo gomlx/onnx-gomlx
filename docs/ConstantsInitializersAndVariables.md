@@ -226,3 +226,34 @@ With the design above, **`ScopeToONNX` writes every GoMLX variable back to its o
 2. **Quantized integer weights in `FilterConstantsLikeWeights` / `FilterInitializersLikeWeights`:** Should the `"LikeWeights"` filters include quantized integer tensors (e.g. `Int8`/`Uint8`/`Int4`/`Uint4` with `Size() >= threshold` or consumed by `MatMulInteger`/`QLinear*`/`DequantizeLinear`/`ConvInteger`/`MatMulNBits`) so large quantized constants also benefit from XLA variable storage (with `Trainable = false`)?
 3. **Subgraph initializers (`subGraph.Initializer`):** Should `WithInitializersAsVariables` apply to nested subgraph initializers as well, or default to `true` only for top-level initializers (to preserve exact backward compatibility) with subgraph initializers opt-in or governed by the same filter?
 4. **Re-detecting fusions after `WithConstantsAsVariables` / `WithInitializersAsVariables`:** Since `Parse` runs optimization passes and fusion detection up front, if a user calls `WithConstantsAsVariables` after `ParseFile`, should those setters re-run `detectFusionPatterns()` or should fusion detectors stay agnostic to the constant-vs-variable split (deferring constant/variable lookup to `Emit` time)?
+
+---
+
+## Appendix A: Why Not Make `FilterConstantsLikeWeights` / `FilterInitializersLikeWeights` the Default?
+
+It is tempting to default `WithConstantsAsVariables` to `FilterConstantsLikeWeights` and `WithInitializersAsVariables` to `FilterInitializersLikeWeights` so that Paddle-style exports like `slanet-plus.onnx` work without extra configuration and junk initializers (like `helper.constant.*` in `PP-OCRv6` or `/model/constants/FLOAT/*` in `embeddinggemma-2`) are excluded automatically.
+
+We intentionally decided **against** heuristic defaults — keeping the literal, ONNX-faithful defaults (`Constant` → GoMLX constant, `Initializer` → GoMLX variable) — for four concrete reasons observed on real models and existing tests:
+
+1. **Scalar (`Rank == 0`) trainable parameters in `Graph.Initializer` would silently become frozen:**
+   - Real models use scalar learnable parameters stored as initializers (e.g., CLIP's `logit_scale`, single-channel PReLU slopes, LayerScale / residual gates, binary-head biases).
+   - Even `onnx-gomlx`'s own `internal/onnxgomlx/linear_test.go` has a rank-0 scalar float bias `B` in `Graph.Initializer` that is read from `scope.At(onnx.ModelScope).GetVariable("B")`, updated, and written back via `ScopeToONNX`.
+   - Any heuristic that filters out scalar initializers would silently hide those parameters from `model.Store`.
+2. **Large non-weight `Constant` buffers would silently become *trainable* variables:**
+   - `slimsam/vision_encoder.onnx` stores a fixed `FLOAT [64, 64, 2]` coordinate grid in a `Constant` node consumed by `MatMul`.
+   - `grounding-dino-base` stores 41 `FLOAT [128]` sinusoidal positional-encoding frequency tables in `Constant` nodes consumed by `Div`.
+   - Promoting them by default would silently make fixed geometric/mathematical lookup tables trainable and corrupt them during fine-tuning.
+3. **Quantized integer initializers must stay variables for backend performance:**
+   - Models such as `embeddinggemma-2-ONNX` (`294` `UINT8`/`INT8` initializers) and `qwen3-4B-int4` (`253` quantized initializers) store gigabytes of quantized weights as integer initializers. If a default initializer filter ever misclassified them as constants, backends like XLA would attempt to inline gigabytes of weights as `graph.Const`.
+   - Because `VariablesToScope` already marks non-float/non-complex variables with `SetTrainable(false)` and `materialize.go` already folds small integer/boolean initializers when needed for shapes, leaving all initializers as variables by default is already safe for fine-tuning and quantized models.
+4. **Backward compatibility with `CallGraph(nil, ...)` and saved checkpoints:**
+   - Inference callers and unit tests that pass `scope == nil` to `CallGraph` for models with 0 initializers and float `Constant` nodes would start panicking (`model has variables, but a nil scope was given`).
+   - Users loading an existing GoMLX checkpoint (without calling `VariablesToScope`) for a model like `slimsam` or `grounding-dino` would suddenly fail with missing-variable errors for newly promoted `Constant` nodes.
+
+### Discoverability Without Magic
+
+Keeping the defaults literal yields a one-sentence, completely predictable rule:
+
+> *By default, ONNX `Initializer`s become GoMLX variables and ONNX `Constant` nodes become GoMLX constants. Override either explicitly with `WithInitializersAsVariables` or `WithConstantsAsVariables` (for example, using `onnx.FilterInitializersLikeWeights` / `onnx.FilterConstantsLikeWeights`).*
+
+To ensure users loading Paddle-style models like `slanet-plus.onnx` immediately discover the option without guessing, `PrintVariables` and `Model.String()` can report the count and total byte size of `Constant` nodes alongside initializers (e.g., pointing to `WithConstantsAsVariables` when large constant tensors are present).
