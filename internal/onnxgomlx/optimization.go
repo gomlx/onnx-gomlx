@@ -101,6 +101,7 @@ func (m *Model) RebuildGraphIndex() error {
 		}
 	}
 	m.Consumers = onnxgraph.BuildConsumerMap(m.Proto.Graph)
+	m.invalidateVariableIndex()
 	return nil
 }
 

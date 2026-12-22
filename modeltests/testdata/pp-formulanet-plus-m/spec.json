@@ -24,6 +24,9 @@
       "name": "default",
       "onnx_file": "MFR/pp_formulanet_plus_m/PP-FormulaNet_plus-M.onnx",
       "model_options": {
+        "constants_as_variables": "like_weights",
+        "initializers_as_variables": "like_weights",
+        "expected_variables": 519,
         "skip_backends": [
           "xla",
           "onnx"

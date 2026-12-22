@@ -145,11 +145,21 @@ func (m *Model) CallGraph(scope *model.Scope, g *Graph, inputs map[string]*Node,
 		}
 	}
 
-	// Convert variables: create the GoMLX nodes corresponding to the ONNX model variables.
-	if len(m.Proto.Graph.Initializer) > 0 && scope == nil {
+	// Convert variables: ensure the variable index is up to date and a scope is provided if any variables exist.
+	m.ensureVariableIndex()
+	if len(m.resolvedVars) > 0 && scope == nil {
 		exceptions.Panicf("onnxgomlx.CallGraph(): model has variables, but a nil scope was given")
 		return
 	}
+
+	prevGraph := m.currentGraph
+	prevCaptured := m.subGraphCapturedVars
+	m.currentGraph = m.Proto.Graph
+	m.subGraphCapturedVars = make(map[onnxVarKey]*Node)
+	defer func() {
+		m.currentGraph = prevGraph
+		m.subGraphCapturedVars = prevCaptured
+	}()
 
 	// Convert all nodes recursively, which will implicitly yield a topological order.
 	if g.AnnotationsEnabled() {
@@ -200,21 +210,31 @@ func (m *Model) recursiveCallGraph(scope *model.Scope, g *Graph, nodeOutputName 
 		return
 	}
 
-	// Is it the output of a variable?
-	if _, found := m.VariableNameToValue[nodeOutputName]; found {
+	// Is it configured as a GoMLX variable (top-level Initializer or Constant-as-variable)?
+	if entry := m.resolvedVar(m.Proto.Graph, nodeOutputName); entry != nil {
 		if scope == nil {
 			exceptions.Panicf("onnxgomlx.CallGraph(): model has variables, but a nil scope was given")
 			return
 		}
-		varName := SafeVarName(nodeOutputName)
-		v := scope.GetVariable(varName)
+		varScope, varName := entry.scopeAndName(scope)
+		v := varScope.GetVariable(varName)
 		if v == nil {
-			exceptions.Panicf("variable %q (named %q in ONNX) has not been uploaded yet to scope -- did you forget to call onnxgomlx.Model.VariablesToScope?",
-				varName, nodeOutputName)
+			exceptions.Panicf("variable %q (named %q in ONNX, scope %q) has not been uploaded yet to scope -- did you forget to call onnxgomlx.Model.VariablesToScope?",
+				varName, nodeOutputName, varScope.Scope())
 			return
 		}
 
 		convertedOutputs[nodeOutputName] = v.NodeValue(g)
+		return
+	}
+
+	// Is it a top-level Initializer explicitly filtered to a GoMLX constant via WithInitializersAsVariables?
+	if initializerProto, found := m.VariableNameToValue[nodeOutputName]; found {
+		tensor, err := ONNXTensorToGoMLX(g.Backend(), initializerProto, m.GetExternalDataReader())
+		if err != nil {
+			exceptions.Panicf("failed to convert constant initializer %q: %v", nodeOutputName, err)
+		}
+		convertedOutputs[nodeOutputName] = Const(g, tensor)
 		return
 	}
 
@@ -361,30 +381,103 @@ func (m *Model) PrepareSubGraphCaptures(scope *model.Scope, parentG *Graph, subG
 		}
 		collectFusionRefs(subGraphProto)
 	}
+	m.ensureVariableIndex()
 	var reader onnx.ExternalDataReader
 	for _, name := range refs {
 		if _, found := parentConvertedOutputs[name]; found {
 			continue
 		}
-		if initializerProto, found := m.VariableNameToValue[name]; found {
+		if entry := m.resolvedVar(m.Proto.Graph, name); entry != nil {
 			if scope != nil {
 				m.recursiveCallGraph(scope, parentG, name, parentConvertedOutputs)
 			} else {
-				if reader == nil {
-					reader = m.GetExternalDataReader()
-				}
-				tensor, err := ONNXTensorToGoMLX(parentG.Backend(), initializerProto, reader)
+				tensor, err := m.varEntryToGoMLX(entry)
 				if err != nil {
-					exceptions.Panicf("failed to convert model initializer %q for sub-graph capture: %v", name, err)
+					exceptions.Panicf("failed to convert model variable %q for sub-graph capture: %v", name, err)
 				}
 				parentConvertedOutputs[name] = Const(parentG, tensor)
 			}
+			continue
+		}
+		if initializerProto, found := m.VariableNameToValue[name]; found {
+			if reader == nil {
+				reader = m.GetExternalDataReader()
+			}
+			tensor, err := ONNXTensorToGoMLX(parentG.Backend(), initializerProto, reader)
+			if err != nil {
+				exceptions.Panicf("failed to convert model initializer %q for sub-graph capture: %v", name, err)
+			}
+			parentConvertedOutputs[name] = Const(parentG, tensor)
 			continue
 		}
 		if _, found := m.NodeOutputToNode[name]; found {
 			m.recursiveCallGraph(scope, parentG, name, parentConvertedOutputs)
 		}
 	}
+
+	// Capture subgraph-local variables (subgraph Initializers and Constant-as-variable nodes)
+	// in parentG across subGraphProto and all nested descendant subgraphs so GoMLX closures
+	// never try to register new parameters on a closure function.
+	if len(m.resolvedVars) > 0 {
+		subGraphs := collectDescendantGraphs(subGraphProto)
+		if m.subGraphCapturedVars == nil {
+			m.subGraphCapturedVars = make(map[onnxVarKey]*Node)
+		}
+		for _, entry := range m.resolvedVars {
+			if !subGraphs.Has(entry.key.graph) {
+				continue
+			}
+			if _, already := m.subGraphCapturedVars[entry.key]; already {
+				continue
+			}
+			if scope != nil {
+				varScope, varName := entry.scopeAndName(scope)
+				v := varScope.GetVariable(varName)
+				if v == nil {
+					exceptions.Panicf("variable %q (named %q in ONNX, scope %q) has not been uploaded yet to scope -- did you forget to call onnxgomlx.Model.VariablesToScope?",
+						varName, entry.key.name, varScope.Scope())
+				}
+				m.subGraphCapturedVars[entry.key] = v.NodeValue(parentG)
+			} else {
+				tensor, err := m.varEntryToGoMLX(entry)
+				if err != nil {
+					exceptions.Panicf("failed to convert sub-graph variable %q for capture: %v", entry.key.name, err)
+				}
+				m.subGraphCapturedVars[entry.key] = Const(parentG, tensor)
+			}
+		}
+	}
+}
+
+// collectDescendantGraphs returns the set containing root and every nested GraphProto
+// reachable through node Graph/Graphs attributes.
+func collectDescendantGraphs(root *protos.GraphProto) sets.Set[*protos.GraphProto] {
+	res := sets.Make[*protos.GraphProto]()
+	var walk func(g *protos.GraphProto)
+	walk = func(g *protos.GraphProto) {
+		if g == nil || res.Has(g) {
+			return
+		}
+		res.Insert(g)
+		for _, n := range g.Node {
+			if n == nil {
+				continue
+			}
+			for _, attr := range n.Attribute {
+				if attr == nil {
+					continue
+				}
+				if attr.G != nil {
+					walk(attr.G)
+				}
+				for _, child := range attr.Graphs {
+					walk(child)
+				}
+			}
+		}
+	}
+	walk(root)
+	return res
 }
 
 // ConvertSubGraph converts an ONNX sub-graph (used in control flow ops like If and Loop) to GoMLX nodes.
@@ -399,10 +492,13 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 	// Copy parent outputs into local scope so sub-graph can reference them
 	maps.Copy(localConvertedOutputs, parentConvertedOutputs)
 
-	// Convert sub-graph initializers (constants) to GoMLX nodes
+	// Convert sub-graph initializers to GoMLX nodes (variable capture if configured as a
+	// GoMLX variable, otherwise inline Const).
 	// Also temporarily add them to model's variableNameToValue for materializeConstantExpression.
 	// Save original values so we can restore them on cleanup (in case sub-graph names collide
 	// with main graph names).
+	prevGraph := m.currentGraph
+	m.currentGraph = subGraphProto
 	subGraphInitializers := make(map[string]*protos.TensorProto)
 	savedVariables := make(map[string]*protos.TensorProto)
 	shadowedInputs := sets.Make[string]()
@@ -432,12 +528,32 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 		if initializerName == "" {
 			continue
 		}
-		// Convert the initializer tensor to a GoMLX constant
-		tensor, err := ONNXTensorToGoMLX(g.Backend(), initializerProto, reader)
-		if err != nil {
-			exceptions.Panicf("failed to convert sub-graph initializer %q: %v", initializerName, err)
+		if entry := m.resolvedVar(subGraphProto, initializerName); entry != nil {
+			if captured, ok := m.subGraphCapturedVars[entry.key]; ok && captured != nil {
+				localConvertedOutputs[initializerName] = captured
+			} else if scope != nil {
+				varScope, varName := entry.scopeAndName(scope)
+				v := varScope.GetVariable(varName)
+				if v == nil {
+					exceptions.Panicf("variable %q (named %q in ONNX, scope %q) has not been uploaded yet to scope -- did you forget to call onnxgomlx.Model.VariablesToScope?",
+						varName, initializerName, varScope.Scope())
+				}
+				localConvertedOutputs[initializerName] = v.NodeValue(g)
+			} else {
+				tensor, err := ONNXTensorToGoMLX(g.Backend(), initializerProto, reader)
+				if err != nil {
+					exceptions.Panicf("failed to convert sub-graph initializer %q: %v", initializerName, err)
+				}
+				localConvertedOutputs[initializerName] = Const(g, tensor)
+			}
+		} else {
+			// Convert the constant sub-graph initializer tensor to a GoMLX constant.
+			tensor, err := ONNXTensorToGoMLX(g.Backend(), initializerProto, reader)
+			if err != nil {
+				exceptions.Panicf("failed to convert sub-graph initializer %q: %v", initializerName, err)
+			}
+			localConvertedOutputs[initializerName] = Const(g, tensor)
 		}
-		localConvertedOutputs[initializerName] = Const(g, tensor)
 		subGraphInitializers[initializerName] = initializerProto
 		// Save original before overwriting (unless already saved by shadowedInputs).
 		if _, alreadySaved := savedVariables[initializerName]; !alreadySaved {
@@ -473,6 +589,7 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 
 	// Consolidated cleanup: restore original entries or remove temporary ones.
 	defer func() {
+		m.currentGraph = prevGraph
 		for initName := range subGraphInitializers {
 			if orig, wasSaved := savedVariables[initName]; wasSaved {
 				m.VariableNameToValue[initName] = orig
@@ -531,9 +648,28 @@ func (m *Model) ConvertSubGraph(scope *model.Scope, g *Graph, subGraphProto *pro
 			return
 		}
 
-		// Check if it's a model-level initializer (variable)
+		// Check if it's a sub-graph Constant node configured as a GoMLX variable.
+		if entry := m.resolvedVar(subGraphProto, outputName); entry != nil {
+			if captured, ok := m.subGraphCapturedVars[entry.key]; ok && captured != nil {
+				localConvertedOutputs[outputName] = captured
+				return
+			}
+			if scope != nil {
+				varScope, varName := entry.scopeAndName(scope)
+				v := varScope.GetVariable(varName)
+				if v == nil {
+					exceptions.Panicf("variable %q (named %q in ONNX, scope %q) has not been uploaded yet to scope -- did you forget to call onnxgomlx.Model.VariablesToScope?",
+						varName, outputName, varScope.Scope())
+				}
+				localConvertedOutputs[outputName] = v.NodeValue(g)
+				return
+			}
+		}
+
+		// Check if it's a model-level variable or initializer not already captured in parentConvertedOutputs.
 		if initializerProto, found := m.VariableNameToValue[outputName]; found {
-			// Convert the model-level initializer to a constant in the sub-graph
+			// Convert the model-level initializer to a constant in the sub-graph (fallback when
+			// PrepareSubGraphCaptures was not called, e.g. direct ConvertSubGraph calls in tests).
 			tensor, err := ONNXTensorToGoMLX(g.Backend(), initializerProto, reader)
 			if err != nil {
 				exceptions.Panicf("failed to convert model initializer %q in sub-graph: %v", outputName, err)

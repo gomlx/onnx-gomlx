@@ -21,6 +21,11 @@
     {
       "name": "default",
       "onnx_file": "model.onnx",
+      "model_options": {
+        "constants_as_variables": "like_weights",
+        "initializers_as_variables": "like_weights",
+        "expected_variables": 110
+      },
       "text": {
         "task": "logits",
         "output_name": "logits",

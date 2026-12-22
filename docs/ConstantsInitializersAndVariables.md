@@ -1,6 +1,6 @@
 # Design Doc: Constants, Initializers, and Variables in `onnx-gomlx`
 
-**Status:** Aligned Design (updated after [#165](https://github.com/gomlx/onnx-gomlx/issues/165) review)
+**Status:** Implemented
 **Date:** 2026-12-22
 **Context:** [Issue #165](https://github.com/gomlx/onnx-gomlx/issues/165) — *Expose model weights stored in Constant nodes / subgraphs via `onnx.Model`*
 **Related:** [`StrictVsStructuralMaterialization.md`](./StrictVsStructuralMaterialization.md)
@@ -155,15 +155,15 @@ Because both configuration methods accept the same `TensorFilter`, a single buil
 
 - **`onnx.FilterLikeWeights(t TensorInfo) bool`**:
   Selects tensors that look like model parameters (floating-point weights/biases/norm stats, or quantized integer weights) rather than shape metadata or scalar math constants:
-  1. Must be non-empty (`t.Shape.Size() > 0`) and non-scalar (`t.Shape.Rank() >= 1`, excluding rank-0 scalars like GELU `0.5`/`sqrt2`, HardSwish `3.0`, SDPA `1/sqrt(d)`, or per-tensor scalar quant scales).
-  2. Must **not** be consumed *exclusively* by structural/metadata ops (`Reshape`, `Slice`, `Resize`, `OneHot`, `Pad`, `Tile`, `Expand`, `Squeeze`, `Unsqueeze`, `TopK`, `Range`, `ConstantOfShape`).
+  1. Must be valid and have more than 1 element (`t.Shape.Ok() && t.Shape.Size() > 1`, excluding empty tensors, rank-0 scalars like GELU `0.5`/`sqrt2`, HardSwish `3.0`, SDPA `1/sqrt(d)`, and single-element `[1]`/`[1, 1]` scalar placeholders such as Paddle's `undefined_var_*` or `helper.constant.*`).
+  2. Must **not** be consumed *exclusively* by structural/metadata ops (`Resize`, `OneHot`, `Pad`, `Range`, `ConstantOfShape`). *(Ops like `Slice`, `Reshape`, `Unsqueeze`, `Squeeze`, `Tile`, `Expand`, `TopK`, and `Split` are intentionally not excluded here because their structural inputs are `Int64`/`Int32` — already excluded by dtype — while their data input can be a genuine float weight or positional embedding table.)*
   3. Dtype check:
      - **Floating-point / complex** (`Float32`, `Float16`, `BFloat16`, `Float64`, `Complex64`, `Complex128`): included (`Trainable = true` in `VariablesToScope`).
      - **Quantized integer weights:**
        - 8-bit and sub-byte integer tensors (`Int8`, `Uint8`, `Int4`, `Uint4`, `Int2`, `Uint2`) — included (with `Trainable = false` in `VariablesToScope`) so quantized weights stay GoMLX variables for XLA/backend buffer efficiency.
        - `Int16` / `Uint16` / `Int32` tensors when consumed by quantized ops (`DequantizeLinear`, `MatMulInteger`, `QLinearMatMul`, `ConvInteger`, `QLinearConv`, `MatMulNBits`, `MatMulBnb4`, `GatherBlockQuantized`) — covers quantized 16-bit weights and `Int32` quantized biases.
      - `Int64` and `Bool` tensors are excluded (so fixed tables like BERT's `INT64 [1, 512]` `position_ids` remain constants).
-  - *(On `slanet-plus.onnx`, this selects all 389/389 real weights including `linear_6.b_0 [8]` with 0 false positives; on `PP-FormulaNet_plus-M.onnx`, 0/448 `Constant` nodes; on `embeddinggemma-2-ONNX` and `qwen3-4B-int4`, all quantized `Uint8`/`Int8` weight matrices remain variables while dropping `Int64` shape tensors and scalar float constants.)*
+  - *(Verified in `modeltests`: on `slanet-plus`, this selects all **389/389** real weights including `linear_6.b_0 [8]` with 0 false positives; on `pp-formulanet-plus-m`, **519** variables (`513` float weights + `6` fused QKV, dropping `9` int64/bool initializers and all `448` constants); on `distilbert-sst2`, **110** variables (`104` float weights + `6` fused QKV, dropping all `153` constants including `INT64 [1, 512]` `position_ids`).)*
 
 Users who need exact control for a specific model can either wrap `FilterLikeWeights` or write a custom predicate directly:
 
@@ -239,12 +239,11 @@ With the design above, **`ScopeToONNX` writes every GoMLX variable back to its o
 2. **Interaction with [`StrictVsStructuralMaterialization.md`](./StrictVsStructuralMaterialization.md):**
    - Any initializer for which `WithInitializersAsVariables` returns `false` is treated as a true constant — always foldable in both structural and data-path optimizations, with zero risk of staleness.
    - Any `Constant` for which `WithConstantsAsVariables` returns `true` enters the variable table, so strict materialization during training protects it from data-path folding (even for small biases like `[8]` or `[1]`).
-3. **Storage-Agnostic Fusion Detectors (`QKVDense`, `QuantizedDense`):**
-   - Currently `fusion/qkvdense.go` and `fusion/quantized_dense.go` read weight protos exclusively from `m.VariableNameToValue`.
-   - Rather than requiring callers to care about `Parse` vs. `WithConstantsAsVariables` ordering (or risking duplicate synthesized tensors on re-detection), fusion detectors should use a **storage-agnostic tensor lookup helper** (reading `*protos.TensorProto` from either `Initializer` or `Constant` nodes) and resolve variable-vs-constant `*graph.Node`s at `CallGraph`/`Emit` time.
+3. **Storage-Agnostic Fusion Detectors (`QKVDense`, `QuantizedDense`) (Implemented):**
+   - `fusion/qkvdense.go`, `fusion/quantized_dense.go`, `shapes.go` (`ShapeForName`), and `variables.go` (`IsZeroInitializer`) now use storage-agnostic `TensorProtoForName` / `Constant`-node lookup (supporting both `Initializer` and `Constant` nodes) and resolve variable-vs-constant `*graph.Node`s at `CallGraph`/`Emit` time.
    - *(Note on `QKVDense` + fine-tuning: because `QKVDense` pre-concatenates `wQ`/`wK`/`wV` into a synthesized `__fused_wQKV_*` initializer, models being fine-tuned with `ScopeToONNX` should disable fusion via `DisableFusion()` — this applies identically to initializer-backed and constant-backed models.)*
-4. **Constant-Folded `If` Bug to Fix:**
-   - In `internal/onnxgomlx/ops/controlflow.go`, when `If`'s condition is statically known, `ConvertSubGraph` is called without `PrepareSubGraphCaptures`, causing `ConvertSubGraph` to emit `Const(g, tensor)` instead of `v.NodeValue(g)` for variables referenced inside the taken branch. This should be fixed alongside subgraph variable capture support.
+4. **Constant-Folded `If` Capture Fix (Implemented):**
+   - `internal/onnxgomlx/ops/controlflow.go` now calls `PrepareSubGraphCaptures` before `ConvertSubGraph` on constant-folded `If` branches, ensuring both outer-scope and subgraph-local variables inside the taken branch use `v.NodeValue(g)` rather than freezing as `Const(g, tensor)`.
 5. **Autodiff Caveat for `Loop` Models:**
    - `gomlx/core/autodiff` currently implements VJP for `If`, but not yet for `While` (`Loop`). Exposing `Constant` weights on `Loop`-based models (like SLANet-plus) immediately enables inspection, checkpointing, efficient XLA variable buffers, weight editing, and fine-tuning of non-loop layers (e.g. backbone/encoder); end-to-end backpropagation *through* a `Loop` body additionally requires `While` VJP in `gomlx`.
 

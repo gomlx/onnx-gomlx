@@ -223,6 +223,22 @@ func loadONNXVariant(t *testing.T, repo *hub.Repo, v VariantSpec) (onnx.Model, *
 		if v.ModelOptions.ApproximateGelu {
 			m.ForceApproximateGelu(true)
 		}
+		switch v.ModelOptions.ConstantsAsVariables {
+		case "":
+		case "like_weights":
+			m.WithConstantsAsVariables(onnx.FilterLikeWeights)
+		default:
+			_ = m.Close()
+			return nil, nil, fmt.Errorf("unknown constants_as_variables filter %q", v.ModelOptions.ConstantsAsVariables)
+		}
+		switch v.ModelOptions.InitializersAsVariables {
+		case "":
+		case "like_weights":
+			m.WithInitializersAsVariables(onnx.FilterLikeWeights)
+		default:
+			_ = m.Close()
+			return nil, nil, fmt.Errorf("unknown initializers_as_variables filter %q", v.ModelOptions.InitializersAsVariables)
+		}
 	}
 
 	store := model.NewStore()
@@ -240,6 +256,19 @@ func loadONNXVariant(t *testing.T, repo *hub.Repo, v VariantSpec) (onnx.Model, *
 	if err := m.VariablesToScope(store.RootScope()); err != nil {
 		_ = m.Close()
 		return nil, nil, fmt.Errorf("VariablesToScope: %w", err)
+	}
+	numVars := store.RootScope().NumVariables()
+	numTrainable := 0
+	for vr := range store.RootScope().IterVariables() {
+		if vr.Trainable {
+			numTrainable++
+		}
+	}
+	t.Logf("Loaded %d variables into Store (%d trainable, %d non-trainable)", numVars, numTrainable, numVars-numTrainable)
+	if v.ModelOptions != nil && v.ModelOptions.ExpectedVariables > 0 && numVars != v.ModelOptions.ExpectedVariables {
+		_ = m.Close()
+		return nil, nil, fmt.Errorf("expected %d variables in Store, got %d (%d trainable)",
+			v.ModelOptions.ExpectedVariables, numVars, numTrainable)
 	}
 	return m, store, nil
 }

@@ -42,6 +42,10 @@ func (m *Model) ShapeForName(name string) shapes.Shape {
 	if tp, ok := m.VariableNameToValue[name]; ok {
 		return ShapeFromTensorProto(tp)
 	}
+	// Check Constant nodes.
+	if node, ok := m.NodeOutputToNode[name]; ok && node != nil && node.OpType == "Constant" {
+		return ShapeFromConstantNode(node)
+	}
 	return shapes.Shape{}
 }
 

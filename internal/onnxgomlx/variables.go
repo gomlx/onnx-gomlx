@@ -16,7 +16,12 @@ import (
 // This file defines importing variables from ONNX and saving them back to the ONNX model file.
 
 // VariablesToScope will create variables in the scope (within scope onnx.ModelScope) from
-// all variables present in the model initializer list.
+// all ONNX Initializers and Constant nodes configured as GoMLX variables (see
+// WithInitializersAsVariables and WithConstantsAsVariables).
+//
+// Top-level variables are placed directly under scope.At(onnx.ModelScope). Variables belonging
+// to nested control-flow subgraphs (Loop, If, Scan) are placed in nested sub-scopes under
+// onnx.ModelScope matching their GraphPath.
 //
 // Non-floating-point and non-complex variables (for example, quantized integer weights, integer shape
 // tensors, or boolean flags) are created as variables with Trainable set to false so they stay in the
@@ -30,15 +35,15 @@ func (m *Model) VariablesToScope(scope *model.Scope) error {
 	if len(m.Proto.Graph.SparseInitializer) > 0 {
 		exceptions.Panicf("onnxgomlx.VariablesToScope does not support ONNX SparseTensors")
 	}
-	scope = scope.At(onnx.ModelScope)
-	reader := m.GetExternalDataReader()
-	for _, tensorProto := range m.Proto.Graph.Initializer {
-		tensor, err := ONNXTensorToGoMLX(m.Backend, tensorProto, reader)
+	m.ensureVariableIndex()
+	onnxRootScope := scope.At(onnx.ModelScope)
+	for _, entry := range m.resolvedVars {
+		tensor, err := m.varEntryToGoMLX(entry)
 		if err != nil {
 			return errors.WithMessagef(err, "Model.VariablesToScope()")
 		}
-		tensorName := SafeVarName(tensorProto.Name)
-		v := scope.VariableWithValue(tensorName, tensor)
+		varScope, varName := entry.scopeAndName(onnxRootScope)
+		v := varScope.VariableWithValue(varName, tensor)
 		if !tensor.DType().IsFloat() && !tensor.DType().IsComplex() {
 			v.SetTrainable(false)
 		}
@@ -109,45 +114,51 @@ func (m *Model) FreeUnusedVariables() {
 		}
 	}
 	m.Proto.Graph.Initializer = kept
+	m.invalidateVariableIndex()
 }
 
-// ScopeToONNX converts the variables in the scope back to the ONNX model.
+// ScopeToONNX converts the variables in the scope back to the ONNX model in place.
 // Do this before saving the ONNX model back to disk.
 //
 // It's the inverse of VariablesToScope, and the scope given must be set in the same scope as when
 // VariablesToScope was first called.
 //
-// Only those variables present in the original ONNX model are converted -- so new variables (e.g.: optimizers (ADAM)
-// moving averages) are not converted.
+// Initializer-backed variables are written back to their Initializer TensorProto, and
+// Constant-backed variables (from WithConstantsAsVariables) are written back in place into
+// their original Constant node attributes without modifying the ONNX graph topology.
+//
+// Only those variables configured from the ONNX model are converted -- so new variables (e.g.: optimizers (ADAM)
+// moving averages) and initializers filtered to constants via WithInitializersAsVariables are not converted.
 func (m *Model) ScopeToONNX(scope *model.Scope) error {
 	if len(m.Proto.Graph.SparseInitializer) > 0 {
 		exceptions.Panicf("onnxgomlx.ScopeToONNX does not support ONNX SparseTensors")
 	}
-	scope = scope.At(onnx.ModelScope)
-	for _, tensorProto := range m.Proto.Graph.Initializer {
-		tensorName := SafeVarName(tensorProto.Name)
-		gomlxVar := scope.GetVariable(tensorName)
+	m.ensureVariableIndex()
+	onnxRootScope := scope.At(onnx.ModelScope)
+	for _, entry := range m.resolvedVars {
+		varScope, varName := entry.scopeAndName(onnxRootScope)
+		gomlxVar := varScope.GetVariable(varName)
 		if gomlxVar == nil {
 			return errors.Errorf("ONNX variable '%s' not found in scope %q --"+
 				" maybe you used a different scope when Model.VariablesToScope() was used ?",
-				tensorName, scope.Scope())
+				varName, varScope.Scope())
 		}
 		gomlxValue, err := gomlxVar.Value()
 		if err != nil {
-			return errors.WithMessagef(err, "Model.ScopeToONNX() getting value of variable %q", tensorName)
+			return errors.WithMessagef(err, "Model.ScopeToONNX() getting value of variable %q", varName)
 		}
-		err = TensorValueToONNX(gomlxValue, tensorProto)
+		err = writeTensorToVarEntry(gomlxValue, entry)
 		if err != nil {
-			return errors.WithMessagef(err, "Model.ScopeToONNX() converting tensor %q", tensorName)
+			return errors.WithMessagef(err, "Model.ScopeToONNX() converting tensor %q", varName)
 		}
 	}
 	return nil
 }
 
-// IsZeroInitializer checks if the named tensor in the model's initializers is an
+// IsZeroInitializer checks if the named constant tensor (initializer or Constant node) is an
 // all-zeros tensor. Returns false if the name is not found or not all zeros.
 func (m *Model) IsZeroInitializer(name string) bool {
-	tp, found := m.VariableNameToValue[name]
+	tp, found := m.TensorProtoForName(name)
 	if !found || tp == nil {
 		return false
 	}

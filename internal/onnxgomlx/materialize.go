@@ -11,6 +11,7 @@ import (
 	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/dtypes/bfloat16"
 	"github.com/gomlx/compute/dtypes/float16"
+	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/exceptions"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/core/tensors"
@@ -152,6 +153,13 @@ func (m *Model) recursiveNonConstantDependencies(name string, visitedNodes sets.
 	nonConstInputs, variables []string, contextNodes []*protos.NodeProto) ([]string, []string, []*protos.NodeProto) {
 	visitedNodes.Insert(name)
 	if _, found := m.VariableNameToValue[name]; found {
+		// If this initializer was explicitly configured as a GoMLX constant via
+		// WithInitializersAsVariables (and isn't an un-consted runtime graph input),
+		// it is always a compile-time constant.
+		if m.resolvedVar(m.activeGraph(), name) == nil &&
+			(!m.InputsNameSet.Has(name) || (m.InputsAsConstants != nil && m.InputsAsConstants[name] != nil)) {
+			return nonConstInputs, variables, contextNodes
+		}
 		// Record a variable dependency.
 		if m.isVariableConstant(name) {
 			// Constant variable, ok.
@@ -186,6 +194,14 @@ func (m *Model) recursiveNonConstantDependencies(name string, visitedNodes sets.
 	if node == nil {
 		// External/outer-scope or unregistered runtime input.
 		nonConstInputs = append(nonConstInputs, name)
+		return nonConstInputs, variables, contextNodes
+	}
+	if node.OpType == "Constant" {
+		if entry := m.resolvedVar(m.activeGraph(), name); entry != nil {
+			if !m.isShapeAndNameConstant(name, entry.shape()) {
+				variables = append(variables, name)
+			}
+		}
 		return nonConstInputs, variables, contextNodes
 	}
 	if opRequiresContext(node) {
@@ -255,6 +271,15 @@ func (m *Model) recursiveNonConstantDependencies(name string, visitedNodes sets.
 //
 // varName must be an existing variable name.
 func (m *Model) isVariableConstant(varName string) bool {
+	tensorProto := m.VariableNameToValue[varName]
+	shape, err := Shape(tensorProto)
+	if err != nil {
+		panic(errors.WithMessagef(err, "ONNX variable %q has an invalid shape", varName))
+	}
+	return m.isShapeAndNameConstant(varName, shape)
+}
+
+func (m *Model) isShapeAndNameConstant(varName string, shape shapes.Shape) bool {
 	sizeLimit := 100 // Max size to be accepted as constant.
 	lowerName := strings.ToLower(varName)
 	if strings.Contains(lowerName, "constant") {
@@ -264,12 +289,7 @@ func (m *Model) isVariableConstant(varName string) bool {
 		// With less confidence...
 		sizeLimit = 1_000
 	}
-	tensorProto := m.VariableNameToValue[varName]
-	shape, err := Shape(tensorProto)
-	if err != nil {
-		panic(errors.WithMessagef(err, "ONNX variable %q has an invalid shape", varName))
-	}
-	if shape.Size() > sizeLimit {
+	if !shape.Ok() || shape.Size() > sizeLimit {
 		return false
 	}
 	// Variables with "constant" in the name are treated as constants regardless of
@@ -322,8 +342,12 @@ func (m *Model) materializeConstantExpression(nodeOutputName string, convertedOu
 		// Add shape info for variables.
 		varDesc := make([]string, 0, len(nonConstVariables))
 		for _, varName := range nonConstVariables {
-			// We discard the error because we know this conversion works already, to have reached this point.
-			shape, _ := Shape(m.VariableNameToValue[varName])
+			var shape shapes.Shape
+			if tp, ok := m.TensorProtoForName(varName); ok {
+				shape, _ = Shape(tp)
+			} else if entry := m.resolvedVar(m.activeGraph(), varName); entry != nil {
+				shape = entry.shape()
+			}
 			varDesc = append(varDesc, fmt.Sprintf("%q (%s)", varName, shape))
 		}
 		opsDesc := make([]string, 0, len(contextNodes))
@@ -384,9 +408,9 @@ func (m *Model) recursiveMaterializeConstantExpression(nodeOutputName string, g 
 		}
 	}
 
-	// Check for constant variables.
+	// Check for constant variables (or initializers explicitly filtered to constants).
 	if tensorNode, found := m.VariableNameToValue[nodeOutputName]; found {
-		if !m.isVariableConstant(nodeOutputName) {
+		if m.resolvedVar(m.activeGraph(), nodeOutputName) != nil && !m.isVariableConstant(nodeOutputName) {
 			exceptions.Panicf("attempting to materialize as constant variable %q, which we don't think is constant", nodeOutputName)
 		}
 		t, err := ONNXTensorToGoMLX(m.Backend, tensorNode, m.GetExternalDataReader())

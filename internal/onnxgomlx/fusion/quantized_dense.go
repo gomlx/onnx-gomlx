@@ -201,7 +201,7 @@ func validateWeightZeroPoint(m *onnxgomlx.Model, matMulInputs []string, N int) (
 	if m.IsZeroInitializer(bZPName) {
 		return "", true
 	}
-	bZPTP, ok := m.VariableNameToValue[bZPName]
+	bZPTP, ok := m.TensorProtoForName(bZPName)
 	if !ok || bZPTP == nil {
 		return "", false
 	}
@@ -235,7 +235,7 @@ func tryMatchQuantizedDense(m *onnxgomlx.Model, matMulNode *protos.NodeProto) *q
 	if !m.IsConstant(bName) {
 		return nil
 	}
-	bTP, bFound := m.VariableNameToValue[bName]
+	bTP, bFound := m.TensorProtoForName(bName)
 	if !bFound || bTP == nil || len(bTP.Dims) != 2 {
 		return nil
 	}
@@ -292,7 +292,7 @@ func tryMatchQuantizedDense(m *onnxgomlx.Model, matMulNode *protos.NodeProto) *q
 		return nil
 	}
 	// B scale must be scalar (per-tensor) or 1D [N] (per-channel).
-	bScaleTP, bScaleFound := m.VariableNameToValue[bScaleName]
+	bScaleTP, bScaleFound := m.TensorProtoForName(bScaleName)
 	if !bScaleFound || bScaleTP == nil {
 		return nil
 	}
@@ -427,7 +427,7 @@ func tryMatchQuantizedDenseDequantLinear(
 	if !m.IsConstant(scaleName) {
 		return nil
 	}
-	scaleTP, scaleFound := m.VariableNameToValue[scaleName]
+	scaleTP, scaleFound := m.TensorProtoForName(scaleName)
 	if !scaleFound || scaleTP == nil {
 		return nil
 	}

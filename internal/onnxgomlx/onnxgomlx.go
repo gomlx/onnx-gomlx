@@ -10,6 +10,7 @@ import (
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/gobackend"
 	"github.com/gomlx/compute/shapes"
+	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/ml/layers/activation"
 	"github.com/gomlx/gomlx/support/sets"
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx/filesreader"
@@ -73,6 +74,29 @@ type Model struct {
 
 	// disabledPasses tracks specific optimization passes disabled by name.
 	disabledPasses map[string]bool
+
+	// constantsAsVariablesFilter and initializersAsVariablesFilter control which ONNX Constant
+	// nodes and Initializers become GoMLX model.Variables.
+	// When nil: constants default to false, initializers default to true (for any GraphPath).
+	constantsAsVariablesFilter    onnx.TensorFilter
+	initializersAsVariablesFilter onnx.TensorFilter
+
+	// constantSourcedInits records fusion-synthesized initializers (e.g. QKVDense __fused_wQKV_*)
+	// that were derived from ONNX Constant nodes rather than Graph.Initializers.
+	constantSourcedInits sets.Set[string]
+
+	// resolvedVars holds the ordered list of ONNX tensors configured as GoMLX variables,
+	// indexed by (owning GraphProto, tensor name) in resolvedVarsByKey.
+	resolvedVars      []*onnxVarEntry
+	resolvedVarsByKey map[onnxVarKey]*onnxVarEntry
+	varsIndexBuilt    bool
+
+	// currentGraph tracks the active GraphProto during ConvertSubGraph (nil => m.Proto.Graph).
+	currentGraph *protos.GraphProto
+
+	// subGraphCapturedVars maps subgraph-local variable keys to their outer-graph *Node
+	// created by PrepareSubGraphCaptures before entering GoMLX closures.
+	subGraphCapturedVars map[onnxVarKey]*Node
 }
 
 // GetOpsetVersion returns the ONNX default-domain opset version, or defaultVersion

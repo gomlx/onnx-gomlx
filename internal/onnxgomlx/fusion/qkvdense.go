@@ -195,11 +195,12 @@ func tryMatchQKVDense(m *onnxgomlx.Model, consumers map[string][]*protos.NodePro
 		return nil
 	}
 
-	// Pre-concatenate Q, K, V weight tensors along the last axis.
-	wQ := m.VariableNameToValue[qProj.weightName]
-	wK := m.VariableNameToValue[kProj.weightName]
-	wV := m.VariableNameToValue[vProj.weightName]
-	if wQ == nil || wK == nil || wV == nil {
+	// Pre-concatenate Q, K, V weight tensors along the last axis (storage-agnostic:
+	// supports both Graph.Initializer and Constant nodes).
+	wQ, okQ := m.TensorProtoForName(qProj.weightName)
+	wK, okK := m.TensorProtoForName(kProj.weightName)
+	wV, okV := m.TensorProtoForName(vProj.weightName)
+	if !okQ || !okK || !okV || wQ == nil || wK == nil || wV == nil {
 		return nil
 	}
 	wQKV, err := onnxgomlx.ConcatenateTensorProtos([]*protos.TensorProto{wQ, wK, wV}, -1)
@@ -210,6 +211,11 @@ func tryMatchQKVDense(m *onnxgomlx.Model, consumers map[string][]*protos.NodePro
 	wQKV.Name = wQKVName
 	m.Proto.Graph.Initializer = append(m.Proto.Graph.Initializer, wQKV)
 	m.VariableNameToValue[wQKVName] = wQKV
+	if m.VariableNameToValue[qProj.weightName] == nil ||
+		m.VariableNameToValue[kProj.weightName] == nil ||
+		m.VariableNameToValue[vProj.weightName] == nil {
+		m.RegisterConstantSourcedInitializer(wQKVName)
+	}
 
 	params := &QKVDenseParams{
 		SharedInputName: sharedInput,

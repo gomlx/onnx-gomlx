@@ -44,8 +44,13 @@ func (m *Model) String() string {
 	w("\t# nodes:\t%d\n", len(m.Proto.Graph.Node))
 
 	// Tensors (variables):
-	w("\t# tensors (variables):\t%d\n", len(m.Proto.Graph.Initializer))
+	m.ensureVariableIndex()
+	w("\t# tensors (variables):\t%d\n", len(m.resolvedVars))
 	w("\t# sparse tensors (variables):\t%d\n", len(m.Proto.Graph.SparseInitializer))
+	numConstNodes, constBytes := m.constantNodesSummary()
+	if numConstNodes > 0 {
+		w("\t# constant nodes:\t%d (%d B)\n", numConstNodes, constBytes)
+	}
 
 	// List op-sets used.
 	opTypesSet := sets.Make[string]()
@@ -198,6 +203,16 @@ func NodeToString(n *protos.NodeProto) string {
 	return buf.String()
 }
 
+func (m *Model) constantNodesSummary() (count int, totalBytes int64) {
+	for c := range m.IterConstants() {
+		count++
+		if c.Shape.Ok() {
+			totalBytes += c.Shape.ByteSize()
+		}
+	}
+	return count, totalBytes
+}
+
 func (m *Model) PrintVariables(writer io.Writer) error {
 	var err error
 	w := func(format string, args ...any) {
@@ -206,20 +221,28 @@ func (m *Model) PrintVariables(writer io.Writer) error {
 		}
 		_, err = fmt.Fprintf(writer, format, args...)
 		if err != nil {
-			err = errors.Wrapf(err, "Model.PrintGraph() failed to write")
+			err = errors.Wrapf(err, "Model.PrintVariables() failed to write")
 		}
 	}
 
-	w("%d tensors (variables)", len(m.Proto.Graph.Initializer))
-	if len(m.Proto.Graph.Initializer) > 0 {
+	m.ensureVariableIndex()
+	w("%d tensors (variables)", len(m.resolvedVars))
+	if len(m.resolvedVars) > 0 {
 		w(":")
 	}
 	w("\n")
-	for _, t := range m.Proto.Graph.Initializer {
-		shape, _ := Shape(t)
-		w("\t%q: %s", t.Name, shape)
-		if t.DocString != "" {
-			w(" # %s", t.DocString)
+	for _, entry := range m.resolvedVars {
+		shape := entry.shape()
+		name := entry.key.name
+		if len(entry.graphPath) > 0 {
+			name = strings.Join(entry.graphPath, "/") + "/" + name
+		}
+		w("\t%q: %s", name, shape)
+		if entry.isConstant {
+			w(" [Constant]")
+		}
+		if entry.tensorProto != nil && entry.tensorProto.DocString != "" {
+			w(" # %s", entry.tensorProto.DocString)
 		}
 		w("\n")
 	}
@@ -231,6 +254,11 @@ func (m *Model) PrintVariables(writer io.Writer) error {
 	for _, st := range m.Proto.Graph.SparseInitializer {
 		shape, _ := SparseShape(st)
 		w("\t\t%q: dense shape=%v\n", st.Values.Name, shape)
+	}
+	numConstNodes, constBytes := m.constantNodesSummary()
+	if numConstNodes > 0 {
+		w("%d Constant nodes (%d B); use WithConstantsAsVariables to expose Constant nodes as variables\n",
+			numConstNodes, constBytes)
 	}
 	return err
 }
