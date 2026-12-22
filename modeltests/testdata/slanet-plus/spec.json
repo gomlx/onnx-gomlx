@@ -23,6 +23,8 @@
       "name": "default",
       "onnx_file": "slanet-plus.onnx",
       "model_options": {
+        "constants_as_variables": "like_weights",
+        "expected_variables": 389,
         "skip_backends": [
           "xla",
           "onnx"

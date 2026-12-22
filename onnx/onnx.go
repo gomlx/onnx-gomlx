@@ -7,6 +7,7 @@ package onnx
 
 import (
 	"io"
+	"iter"
 
 	"github.com/gomlx/compute/shapes"
 	. "github.com/gomlx/gomlx/core/graph"
@@ -43,6 +44,31 @@ type Model interface {
 
 	// WithInputsAsConstants marks inputs to be considered as constants and not vary for different examples in training or inference.
 	WithInputsAsConstants(inputsAsConstants map[string]any) Model
+
+	// WithConstantsAsVariables configures which ONNX Constant nodes (at any GraphPath, top-level
+	// or inside nested subgraphs) are treated as GoMLX variables (uploaded by VariablesToScope,
+	// referenced via Variable.NodeValue in CallGraph, and written back in place by ScopeToONNX).
+	//
+	// Default (if never called): false for all Constant nodes (all stay GoMLX constants).
+	// Pass nil to restore the default.
+	WithConstantsAsVariables(filter TensorFilter) Model
+
+	// WithInitializersAsVariables configures which ONNX Initializers (at any GraphPath, top-level
+	// or inside nested subgraphs) are treated as GoMLX variables. Initializers for which filter
+	// returns false are treated as compile-time GoMLX constants (skipped by VariablesToScope and
+	// ScopeToONNX, emitted as graph.Const, and always eligible for constant materialization).
+	//
+	// Default (if never called): true for all Initializers at any GraphPath.
+	// Pass nil to restore the default.
+	WithInitializersAsVariables(filter TensorFilter) Model
+
+	// IterConstants iterates over all ONNX Constant nodes in the model (top-level and inside
+	// nested control-flow subgraphs). Tensor values are decoded lazily when TensorInfo.Value() is called.
+	IterConstants() iter.Seq[TensorInfo]
+
+	// IterInitializers iterates over all ONNX Initializers in the model (top-level and inside
+	// nested control-flow subgraphs). Tensor values are decoded lazily when TensorInfo.Value() is called.
+	IterInitializers() iter.Seq[TensorInfo]
 
 	// AllowDTypePromotion enables automatic dtype promotion for operations with mismatched types.
 	AllowDTypePromotion() Model

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- 2026/12/22:
+  - `onnx`, `internal/onnxgomlx`, `internal/onnxgomlx/fusion`, `internal/onnxgomlx/ops`:
+    - Implemented `docs/ConstantsInitializersAndVariables.md` (issue #165):
+      - Added `onnx.TensorInfo` (with lazy `Value() (*tensors.Tensor, error)`), `onnx.TensorFilter`, and built-in `onnx.FilterLikeWeights` (`onnx/tensors.go`, `onnx/tensors_test.go`).
+      - Added `WithConstantsAsVariables(filter)`, `WithInitializersAsVariables(filter)`, `IterConstants()`, and `IterInitializers()` to `onnx.Model` and `onnxgomlx.Model` (`tensors_vars.go`, `variables.go`, `graph.go`, `materialize.go`, `prettyprint.go`).
+      - Default variable policy now exposes all ONNX `Initializer`s across any `GraphPath` (top-level in `/ONNX/<name>` and nested control-flow subgraphs in `/ONNX/<nodeTag>/<attrName>/<name>`, captured via `PrepareSubGraphCaptures`) and keeps all `Constant` nodes as GoMLX constants unless selected via `WithConstantsAsVariables`.
+      - Updated `ScopeToONNX` to write `Constant`-backed variables back in place (`value`, `value_float`, `value_floats`, `value_int`, `value_ints`) with strict shape/dtype validation and without converting `Constant` nodes to `Graph.Initializer`.
+      - Made `ShapeForName`, `IsZeroInitializer`, `QKVDense`, and `QuantizedDense` storage-agnostic via `TensorProtoForName` so `Constant`-backed weights work seamlessly with fusion.
+      - Fixed constant-folded `If` in `ops/controlflow.go` to call `PrepareSubGraphCaptures` before `ConvertSubGraph` so variables inside constant-folded branches are not silently frozen as inline constants.
+      - Updated `PrintVariables` and `Model.String()` to report `Constant` node count/bytes and tag `Constant`-backed variables.
+  - `modeltests`:
+    - Added `constants_as_variables`, `initializers_as_variables`, and `expected_variables` options to `ModelOptions` (`runner.go`, `modeltests_test.go`), and enabled `FilterLikeWeights` + exact variable-count assertions on `slanet-plus` (`389`), `pp-formulanet-plus-m` (`519`), `distilbert-sst2` (`110`), and `paddleocr-textline-cls` (`146`).
+
 - 2026/12/21:
   - `internal/onnxgomlx`:
     - Updated `VariablesToScope` (`variables.go`) to mark non-floating-point and non-complex variables (e.g., quantized integer weights, integer shape tensors, boolean flags) with `SetTrainable(false)`, keeping them in `model.Store` as variables without making them trainable by optimizers. Added unit test `TestVariablesToScope` in `variables_test.go`.

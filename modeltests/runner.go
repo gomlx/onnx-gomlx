@@ -45,10 +45,13 @@ type Provenance struct {
 
 // ModelOptions holds optional overrides applied when parsing/running the ONNX model.
 type ModelOptions struct {
-	AllowDTypePromotion bool     `json:"allow_dtype_promotion,omitempty"`
-	ApproximateGelu     bool     `json:"approximate_gelu,omitempty"`
-	SkipBackends        []string `json:"skip_backends,omitempty"`
-	SkipDynamic         bool     `json:"skip_dynamic,omitempty"`
+	AllowDTypePromotion     bool     `json:"allow_dtype_promotion,omitempty"`
+	ApproximateGelu         bool     `json:"approximate_gelu,omitempty"`
+	ConstantsAsVariables    string   `json:"constants_as_variables,omitempty"`    // "", "like_weights"
+	InitializersAsVariables string   `json:"initializers_as_variables,omitempty"` // "", "like_weights"
+	ExpectedVariables       int      `json:"expected_variables,omitempty"`        // if > 0, assert exact number of variables in Store
+	SkipBackends            []string `json:"skip_backends,omitempty"`
+	SkipDynamic             bool     `json:"skip_dynamic,omitempty"`
 }
 
 // VariantSpec defines one testable .onnx file within a model spec (e.g., fp32 vs qint8).

@@ -52,6 +52,7 @@ func (m *Model) detectFusionPatterns() {
 	m.detectNestedSubGraphFusions(rootGraph, rootGraph)
 	// Restore main-graph consumers map after scanning subgraphs.
 	m.Consumers = onnxgraph.BuildConsumerMap(rootGraph)
+	m.invalidateVariableIndex()
 }
 
 func (m *Model) selectNonOverlappingFusions(graphProto *protos.GraphProto) map[string]FusionCandidate {

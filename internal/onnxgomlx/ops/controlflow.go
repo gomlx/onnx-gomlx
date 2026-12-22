@@ -64,6 +64,7 @@ func convertIf(ctx *onnxgomlx.OpContext) *Node {
 		} else {
 			branchGraph = elseGraph
 		}
+		m.PrepareSubGraphCaptures(scope, g, branchGraph, convertedOutputs)
 		results := m.ConvertSubGraph(scope, g, branchGraph, convertedOutputs)
 		for i, result := range results {
 			if i < len(node.Output) && node.Output[i] != "" {
