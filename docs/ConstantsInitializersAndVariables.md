@@ -28,6 +28,14 @@ Even though ONNX treats `Graph.Initializer` tensors and `Constant` operator node
    - Conversely, small tensors that describe **graph structure** (target dimensions for `Reshape`, `Slice` bounds, `Unsqueeze`/`Squeeze` axes, `Tile` repeats, `Resize` scales, `OneHot` off/on values, scalar math factors like `0.5` or `1/sqrt(d)`) *need* to be known statically while building the GoMLX graph.
    - Keeping structural/algorithmic values as GoMLX constants avoids cluttering `model.Store`, lets graph construction and fusion passes read them directly, and guarantees that fine-tuning cannot accidentally mutate algorithmic constants (such as `0.5` in GELU or `3.0` in HardSwish).
 
+### ONNX Subgraphs and `GraphPath`
+
+An ONNX model always has a top-level `GraphProto`, and control-flow operators (`Loop`, `If`, `Scan`) embed nested **subgraphs** inside node attributes (such as a `Loop`'s `body` or an `If`'s `then_branch` and `else_branch`). Each nested subgraph is itself a full `GraphProto` and can define its own `Initializer` list and `Constant` nodes, which may even reuse tensor names from the outer graph or sibling branches.
+
+Throughout this document, **`GraphPath`** identifies which graph a tensor belongs to:
+- An empty slice (`nil` / `[]string{}`) means the **top-level model graph**.
+- A non-empty slice lists the nesting path of `<nodeTag>` and `<attrName>` segments leading to a nested subgraph — for example `["Loop.0", "body"]` or `["Loop.0", "body", "If#0", "then_branch"]` (where `<nodeTag>` is `node.Name` if set, or `<OpType>#<nodeIndex>` otherwise).
+
 ### The ONNX Ambiguity
 
 The core difficulty is that **ONNX has no semantic flag saying "this tensor is a model weight" vs. "this tensor is a structural/algorithmic constant"**, and different ONNX exporters make opposite storage choices:
@@ -41,7 +49,7 @@ The core difficulty is that **ONNX has no semantic flag saying "this tensor is a
 | **BERT / DistilBERT** | 104–202 tensors | 77–290 tensors — includes `INT64 [1, 512]` fixed `position_ids` tables fed into `Slice` |
 
 Because of this:
-- Today, `onnx-gomlx` treats **100% of top-level `Graph.Initializer`s as GoMLX variables** and **0% of `Constant` nodes (and 0% of subgraph initializers) as GoMLX variables**.
+- Today, `onnx-gomlx` only exposes top-level `Graph.Initializer`s as GoMLX variables and treats 0% of `Constant` nodes (and 0% of nested subgraph initializers) as variables — the latter was an oversight from before control-flow/closure support was added. Under this design, the default is updated to treat **all `Graph.Initializer`s (irrespective of `GraphPath`) as GoMLX variables** and **all `Constant` nodes (irrespective of `GraphPath`) as GoMLX constants**, with opt-in filters to override either.
 - On models like **SLANet-plus**, `VariablesToScope` creates an empty `model.Store`, `PrintVariables` prints nothing, large weights are baked inline as `graph.Const` (inefficient on XLA), and fine-tuning is impossible.
 - Meanwhile, **no single automatic heuristic** can safely promote `Constant` nodes by default for every ONNX model:
   - A pure size threshold either misses real small biases (`linear_6.b_0` has shape `[8]`, and binary classifiers can have `[1]`) or pulls in fixed float buffers (`[64, 64, 2]` coordinate grids, `[128]` sinusoidal tables).
