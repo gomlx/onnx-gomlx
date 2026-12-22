@@ -1,7 +1,7 @@
 # Design Doc: Constants, Initializers, and Variables in `onnx-gomlx`
 
-**Status:** Draft (working design document)
-**Date:** 2026-12-21
+**Status:** Aligned Design (updated after [#165](https://github.com/gomlx/onnx-gomlx/issues/165) review)
+**Date:** 2026-12-22
 **Context:** [Issue #165](https://github.com/gomlx/onnx-gomlx/issues/165) — *Expose model weights stored in Constant nodes / subgraphs via `onnx.Model`*
 **Related:** [`StrictVsStructuralMaterialization.md`](./StrictVsStructuralMaterialization.md)
 
@@ -66,93 +66,108 @@ It is important to separate two concerns that are often mixed together:
 
 ## 3. Proposed API Design
 
-### 3.1 Consistent Configuration Methods on `onnx.Model`
+### 3.1 Shared Descriptor (`TensorInfo`) & Read-Only Inspection
 
-Mirroring the existing `WithInputsAsConstants(map[string]any)` method, `onnx.Model` provides two symmetric filter hooks where **the predicate always has the same semantics: returning `true` means "treat as a GoMLX variable", returning `false` means "treat as a GoMLX constant"**:
+Both `Constant` nodes and `Initializer`s share a single descriptor type `onnx.TensorInfo` and predicate type `onnx.TensorFilter`, so the exact same predicate can be reused for both constants and initializers:
 
 ```go
-// WithConstantsAsVariables configures which ONNX Constant nodes are treated as GoMLX
-// variables (uploaded by VariablesToScope, referenced via Variable.NodeValue in CallGraph,
-// and written back by ScopeToONNX).
-//
-// Default (if never called): false for all Constant nodes (all stay GoMLX constants).
-WithConstantsAsVariables(filter func(ConstantInfo) bool) Model
+// TensorInfo describes a fixed tensor stored in an ONNX model — either a Graph.Initializer
+// (top-level or inside a nested subgraph) or an ONNX Constant node.
+type TensorInfo struct {
+	Name        string       // ONNX tensor name (initializer Name, or Constant node Output[0])
+	NodeName    string       // ONNX node name for Constant nodes (may be empty; empty for Initializers)
+	GraphPath   []string     // Empty for top-level graph; path segments for nested subgraphs
+	Shape       shapes.Shape // Concrete dtype and dimensions
+	ConsumerOps []string     // OpTypes directly consuming this tensor
+	IsConstant  bool         // True if backed by a Constant node; false if backed by an Initializer
+	// ... internal handle to the backing proto/Model for lazy Value() loading
+}
 
-// WithInitializersAsVariables configures which ONNX Initializers are treated as GoMLX
-// variables. Initializers for which filter returns false are treated as compile-time
-// GoMLX constants (skipped by VariablesToScope and ScopeToONNX, emitted as graph.Const,
-// and always eligible for constant materialization).
-//
-// Default (if never called): true for all top-level Initializers (all stay GoMLX variables).
-WithInitializersAsVariables(filter func(InitializerInfo) bool) Model
+// Value lazily decodes and returns the tensor's value.
+// Iterating metadata (Name, Shape, ConsumerOps) does not allocate or decode tensor data.
+func (t TensorInfo) Value() (*tensors.Tensor, error)
+
+// TensorFilter selects which ONNX tensors are treated as GoMLX variables (returning true)
+// versus compile-time GoMLX constants (returning false).
+type TensorFilter = func(TensorInfo) bool
 ```
 
-Summary of defaults (100% backward-compatible):
+*(Using a type alias `type TensorFilter = func(TensorInfo) bool` allows callers to pass both named functions like `onnx.FilterLikeWeights` and inline `func(onnx.TensorInfo) bool` closures without type conversions.)*
+
+To support weight inspection, custom decoding/post-processing tooling, and inspecting a model before writing a custom filter, `onnx.Model` exposes two read-only iterators:
+
+```go
+// IterConstants iterates over all ONNX Constant nodes (top-level and inside nested subgraphs).
+IterConstants() iter.Seq[TensorInfo]
+
+// IterInitializers iterates over all ONNX Initializers (top-level and inside nested subgraphs).
+IterInitializers() iter.Seq[TensorInfo]
+```
+
+Having `Value()` directly on the yielded `TensorInfo` means:
+- Iterating over hundreds of tensors to inspect names/shapes or evaluate filters is cheap (no eager tensor decoding).
+- Reading a tensor value inside a nested subgraph is completely unambiguous even if two subgraphs reuse the same local output name.
+
+### 3.2 Consistent Configuration Methods on `onnx.Model`
+
+Mirroring the existing `WithInputsAsConstants(map[string]any)` method, `onnx.Model` provides two symmetric filter hooks using the **same `TensorFilter` type and semantics — returning `true` means "treat as a GoMLX variable", returning `false` means "treat as a GoMLX constant"**:
+
+```go
+// WithConstantsAsVariables configures which ONNX Constant nodes (top-level and inside nested
+// subgraphs) are treated as GoMLX variables (uploaded by VariablesToScope, referenced via
+// Variable.NodeValue in CallGraph, and written back by ScopeToONNX).
+//
+// Default (if never called): false for all Constant nodes (all stay GoMLX constants).
+WithConstantsAsVariables(filter TensorFilter) Model
+
+// WithInitializersAsVariables configures which ONNX Initializers (top-level and inside nested
+// subgraphs) are treated as GoMLX variables. Initializers for which filter returns false are
+// treated as compile-time GoMLX constants (skipped by VariablesToScope and ScopeToONNX,
+// emitted as graph.Const, and always eligible for constant materialization).
+//
+// Default (if never called): true for all Initializers at any GraphPath (top-level and nested
+// subgraphs). Filters may inspect TensorInfo.GraphPath to treat top-level and subgraph
+// initializers differently if desired.
+WithInitializersAsVariables(filter TensorFilter) Model
+```
+
+Summary of defaults:
 
 | ONNX source | Default (method not called) | When filter returns `true` | When filter returns `false` |
 |---|---|---|---|
-| `Constant` node | `false` (GoMLX constant) | GoMLX `model.Variable` | GoMLX `graph.Const` |
-| `Initializer` (top-level) | `true` (GoMLX variable) | GoMLX `model.Variable` | GoMLX `graph.Const` |
+| `Constant` node (any `GraphPath`) | `false` (GoMLX constant) | GoMLX `model.Variable` | GoMLX `graph.Const` |
+| `Initializer` (any `GraphPath`) | `true` (GoMLX variable) | GoMLX `model.Variable` | GoMLX `graph.Const` |
 | `Input` | Runtime graph input | *(controlled separately via `WithInputsAsConstants`)* | |
 
 *(Note: calling `WithConstantsAsVariables` / `WithInitializersAsVariables` should happen before `VariablesToScope` and `CallGraph`, just like `WithInputsAsConstants`.)*
 
-### 3.2 Read-Only Inspection (`IterConstants` / `IterInitializers`)
+### 3.3 Built-In Default Filter (`onnx.FilterLikeWeights`)
 
-To support weight inspection, custom decoding/post-processing tooling, and helping users inspect a model before writing a custom filter:
+Because both configuration methods accept the same `TensorFilter`, a single built-in filter works for both `WithConstantsAsVariables` and `WithInitializersAsVariables`:
 
-```go
-// ConstantInfo describes an ONNX Constant node (top-level or inside a nested subgraph).
-type ConstantInfo struct {
-	Name        string       // ONNX output tensor name (node.Output[0])
-	NodeName    string       // ONNX node name (may be empty)
-	GraphPath   []string     // Empty for top-level graph; path segments for nested subgraphs
-	Shape       shapes.Shape // Concrete dtype and dimensions
-	ConsumerOps []string     // OpTypes directly consuming this constant
-	// ... internal handle to the backing NodeProto/Model for lazy Value() loading
-}
+- **`onnx.FilterLikeWeights(t TensorInfo) bool`**:
+  Selects tensors that look like model parameters (floating-point weights/biases/norm stats, or quantized integer weights) rather than shape metadata or scalar math constants:
+  1. Must be non-empty (`t.Shape.Size() > 0`) and non-scalar (`t.Shape.Rank() >= 1`, excluding rank-0 scalars like GELU `0.5`/`sqrt2`, HardSwish `3.0`, SDPA `1/sqrt(d)`, or per-tensor scalar quant scales).
+  2. Must **not** be consumed *exclusively* by structural/metadata ops (`Reshape`, `Slice`, `Resize`, `OneHot`, `Pad`, `Tile`, `Expand`, `Squeeze`, `Unsqueeze`, `TopK`, `Range`, `ConstantOfShape`).
+  3. Dtype check:
+     - **Floating-point / complex** (`Float32`, `Float16`, `BFloat16`, `Float64`, `Complex64`, `Complex128`): included (`Trainable = true` in `VariablesToScope`).
+     - **Quantized integer weights:**
+       - 8-bit and sub-byte integer tensors (`Int8`, `Uint8`, `Int4`, `Uint4`, `Int2`, `Uint2`) — included (with `Trainable = false` in `VariablesToScope`) so quantized weights stay GoMLX variables for XLA/backend buffer efficiency.
+       - `Int16` / `Uint16` / `Int32` tensors when consumed by quantized ops (`DequantizeLinear`, `MatMulInteger`, `QLinearMatMul`, `ConvInteger`, `QLinearConv`, `MatMulNBits`, `MatMulBnb4`, `GatherBlockQuantized`) — covers quantized 16-bit weights and `Int32` quantized biases.
+     - `Int64` and `Bool` tensors are excluded (so fixed tables like BERT's `INT64 [1, 512]` `position_ids` remain constants).
+  - *(On `slanet-plus.onnx`, this selects all 389/389 real weights including `linear_6.b_0 [8]` with 0 false positives; on `PP-FormulaNet_plus-M.onnx`, 0/448 `Constant` nodes; on `embeddinggemma-2-ONNX` and `qwen3-4B-int4`, all quantized `Uint8`/`Int8` weight matrices remain variables while dropping `Int64` shape tensors and scalar float constants.)*
 
-// Value lazily decodes and returns the constant's tensor value.
-// Iterating metadata (Name, Shape, ConsumerOps) does not allocate or decode tensor data.
-func (c ConstantInfo) Value() (*tensors.Tensor, error)
-```
-
-With an analogous `InitializerInfo` (or shared descriptor type — see Open Questions) and iterators on `onnx.Model`:
-
-```go
-IterConstants() iter.Seq[ConstantInfo]
-IterInitializers() iter.Seq[InitializerInfo]
-```
-
-Having `Value()` directly on the yielded info struct means:
-- Iterating over hundreds of constants to inspect names/shapes or evaluate filters is cheap (no eager tensor decoding).
-- Reading a tensor value inside a nested subgraph is completely unambiguous even if two subgraphs reuse the same local output name.
-
-### 3.3 Built-In Default Filters
-
-While users can pass any Go closure to `WithConstantsAsVariables` or `WithInitializersAsVariables`, `package onnx` should provide reasonable built-in filters whose names clearly indicate where they belong:
-
-- **`onnx.FilterConstantsLikeWeights(c ConstantInfo) bool`** (for `WithConstantsAsVariables`):
-  Selects `Constant` nodes that look like model parameters rather than shape metadata or scalar math constants. Candidate heuristic:
-  - Non-empty (`c.Shape.Size() > 0`) and `c.Shape.Rank() >= 1` (excludes rank-0 scalars like GELU `0.5`/`sqrt2`, HardSwish `3.0`, SDPA `1/sqrt(d)`),
-  - Numeric weight dtype: floating-point (`Float32`, `Float16`, `BFloat16`, `Float64`) — and optionally quantized integer tensors when large enough or consumed by quantized/dequantize ops (see Open Questions),
-  - Not consumed *exclusively* by structural/metadata ops (`Reshape`, `Slice`, `Resize`, `OneHot`, `Pad`, `Tile`, `Expand`, `Squeeze`, `Unsqueeze`, `TopK`, `Range`, `ConstantOfShape`).
-  - *(On `slanet-plus.onnx`, this selects all 389/389 real weights including `linear_6.b_0 [8]` with 0 false positives, and 0/448 on `PP-FormulaNet_plus-M.onnx`.)*
-- **`onnx.FilterInitializersLikeWeights(init InitializerInfo) bool`** (for `WithInitializersAsVariables`):
-  The mirror image for models whose `Graph.Initializer` list is cluttered with small `INT64` shape/axis tensors or scalar math constants — keeps weight-like initializers as GoMLX variables while letting structural/scalar initializers become true GoMLX constants.
-
-Users who need exact control for a specific model can either wrap a built-in filter or write a custom predicate directly:
+Users who need exact control for a specific model can either wrap `FilterLikeWeights` or write a custom predicate directly:
 
 ```go
 m, err := parser.ParseFile("slanet-plus.onnx")
 
-// Option 1: use the built-in heuristic
-m.WithConstantsAsVariables(onnx.FilterConstantsLikeWeights)
+// Option 1: use the built-in heuristic for constants (and optionally initializers)
+m.WithConstantsAsVariables(onnx.FilterLikeWeights)
 
 // Option 2: custom predicate after inspecting m.IterConstants()
-m.WithConstantsAsVariables(func(c onnx.ConstantInfo) bool {
-    return c.Shape.DType.IsFloat() && c.Shape.Rank() >= 1 && c.Shape.Size() > 0 &&
-        !strings.HasPrefix(c.Name, "helper.")
+m.WithConstantsAsVariables(func(t onnx.TensorInfo) bool {
+    return onnx.FilterLikeWeights(t) && len(t.GraphPath) == 0 && !strings.HasPrefix(t.Name, "helper.")
 })
 ```
 
@@ -191,12 +206,17 @@ The fine-tuning round-trip workflow is:
 VariablesToScope(scope)  →  train / fine-tune in GoMLX  →  ScopeToONNX(scope)  →  SaveToFile(path)
 ```
 
-With the design above, **`ScopeToONNX` writes every GoMLX variable back to its original ONNX backing storage in place**:
+With the design above, **`ScopeToONNX` writes every GoMLX variable back to its original ONNX backing storage in place**, validating exact **shape and dtype compatibility** before copying:
 
-1. **Initializer-backed variables** → updated in-place in their `protos.TensorProto` inside `Graph.Initializer` (or `subGraph.Initializer`) via `TensorValueToONNX`, exactly as today.
+1. **Initializer-backed variables** → updated in-place in their `protos.TensorProto` inside `Graph.Initializer` (or `subGraph.Initializer`) via `TensorValueToONNX` (which already validates `shape.Equal(t.Shape())`), exactly as today.
 2. **Constant-backed variables** → updated in-place inside their original `Constant` node:
-   - `value` attribute (`AttributeProto_TENSOR`): `TensorValueToONNX(gomlxValue, attr.T)` updates `attr.T` directly in place — **no conversion to `Graph.Initializer` needed**.
-   - Scalar / 1D list attributes (`value_float`, `value_floats`, `value_int`, `value_ints`): updated in-place on `attr.F`, `attr.Floats`, `attr.I`, `attr.Ints`.
+   - `value` attribute (`AttributeProto_TENSOR`): `TensorValueToONNX(gomlxValue, attr.T)` validates shape & dtype and updates `attr.T` directly in place — **no conversion to `Graph.Initializer` needed**.
+   - Scalar / 1D list attributes: validated strictly for matching dtype and shape before updating in place:
+     - `value_float`: must be `Float32` scalar (`Rank == 0`) → updates `attr.F`.
+     - `value_floats`: must be `Float32` 1D with `Dim(0) == len(attr.Floats)` → updates `attr.Floats`.
+     - `value_int`: must be `Int64` scalar (`Rank == 0`) → updates `attr.I`.
+     - `value_ints`: must be `Int64` 1D with `Dim(0) == len(attr.Ints)` → updates `attr.Ints`.
+     - Any mismatch returns a descriptive error without mutating the proto.
 3. **Initializers filtered out as constants** (`WithInitializersAsVariables` returning `false`): skipped cleanly by both `VariablesToScope` and `ScopeToONNX` (no `"variable not found in scope"` error).
 4. **Graph topology preserved:** `SaveToFile` serializes the updated `m.Proto` with the exact same node/initializer structure as the original model — fine-tuned `Constant` weights remain `Constant` nodes with their new values.
 
@@ -204,36 +224,40 @@ With the design above, **`ScopeToONNX` writes every GoMLX variable back to its o
 
 ---
 
-## 6. Interactions and Related Notes
+## 6. Interactions and Implementation Notes
 
 1. **Trainability of Non-Float Variables (Implemented):**
-   - `VariablesToScope` now marks non-floating-point and non-complex variables (`Int8`, `Uint8`, `Int32`, `Int64`, `Bool`, etc.) with `v.SetTrainable(false)`. Quantized weights remain GoMLX variables (for memory/backend efficiency and `DonateStore`/`SharedConstants`), while optimizers only differentiate floating-point/complex variables.
+   - `VariablesToScope` marks non-floating-point and non-complex variables (`Int8`, `Uint8`, `Int32`, `Int64`, `Bool`, etc.) with `v.SetTrainable(false)`. Quantized weights remain GoMLX variables (for memory/backend efficiency and `DonateStore`/`SharedConstants`), while optimizers only differentiate floating-point/complex variables.
 2. **Interaction with [`StrictVsStructuralMaterialization.md`](./StrictVsStructuralMaterialization.md):**
    - Any initializer for which `WithInitializersAsVariables` returns `false` is treated as a true constant — always foldable in both structural and data-path optimizations, with zero risk of staleness.
    - Any `Constant` for which `WithConstantsAsVariables` returns `true` enters the variable table, so strict materialization during training protects it from data-path folding (even for small biases like `[8]` or `[1]`).
-3. **Fusion Detectors (`QKVDense`, `QuantizedDense`):**
-   - Currently `fusion/qkvdense.go` and `fusion/quantized_dense.go` read weight protos exclusively from `m.VariableNameToValue`. Adding a shared helper to fetch a `*protos.TensorProto` from either an `Initializer` or a `Constant` node lets fusion work regardless of ONNX storage format (without rewriting `m.Proto`).
+3. **Storage-Agnostic Fusion Detectors (`QKVDense`, `QuantizedDense`):**
+   - Currently `fusion/qkvdense.go` and `fusion/quantized_dense.go` read weight protos exclusively from `m.VariableNameToValue`.
+   - Rather than requiring callers to care about `Parse` vs. `WithConstantsAsVariables` ordering (or risking duplicate synthesized tensors on re-detection), fusion detectors should use a **storage-agnostic tensor lookup helper** (reading `*protos.TensorProto` from either `Initializer` or `Constant` nodes) and resolve variable-vs-constant `*graph.Node`s at `CallGraph`/`Emit` time.
+   - *(Note on `QKVDense` + fine-tuning: because `QKVDense` pre-concatenates `wQ`/`wK`/`wV` into a synthesized `__fused_wQKV_*` initializer, models being fine-tuned with `ScopeToONNX` should disable fusion via `DisableFusion()` — this applies identically to initializer-backed and constant-backed models.)*
 4. **Constant-Folded `If` Bug to Fix:**
-   - In `internal/onnxgomlx/ops/controlflow.go`, when `If`'s condition is statically known, `ConvertSubGraph` is called without `PrepareSubGraphCaptures`, causing `ConvertSubGraph` to emit `Const(g, tensor)` instead of `v.NodeValue(g)` for variables referenced inside the taken branch. This should be fixed when implementing variable-backed constants/subgraphs.
+   - In `internal/onnxgomlx/ops/controlflow.go`, when `If`'s condition is statically known, `ConvertSubGraph` is called without `PrepareSubGraphCaptures`, causing `ConvertSubGraph` to emit `Const(g, tensor)` instead of `v.NodeValue(g)` for variables referenced inside the taken branch. This should be fixed alongside subgraph variable capture support.
 5. **Autodiff Caveat for `Loop` Models:**
    - `gomlx/core/autodiff` currently implements VJP for `If`, but not yet for `While` (`Loop`). Exposing `Constant` weights on `Loop`-based models (like SLANet-plus) immediately enables inspection, checkpointing, efficient XLA variable buffers, weight editing, and fine-tuning of non-loop layers (e.g. backbone/encoder); end-to-end backpropagation *through* a `Loop` body additionally requires `While` VJP in `gomlx`.
 
 ---
 
-## 7. Open Questions (For Ongoing Discussion)
+## 7. Summary of Agreed Design Decisions (From [#165](https://github.com/gomlx/onnx-gomlx/issues/165) Review)
 
-1. **Shared vs. separate descriptor types:** Should `ConstantInfo` and `InitializerInfo` be distinct types, aliases to a shared `TensorInfo` / `ValueInfo` struct, or separate structs with identical fields? (A shared struct—or type aliases—would let a single user predicate work for both `WithConstantsAsVariables` and `WithInitializersAsVariables`.)
-2. **Quantized integer weights in `FilterConstantsLikeWeights` / `FilterInitializersLikeWeights`:** Should the `"LikeWeights"` filters include quantized integer tensors (e.g. `Int8`/`Uint8`/`Int4`/`Uint4` with `Size() >= threshold` or consumed by `MatMulInteger`/`QLinear*`/`DequantizeLinear`/`ConvInteger`/`MatMulNBits`) so large quantized constants also benefit from XLA variable storage (with `Trainable = false`)?
-3. **Subgraph initializers (`subGraph.Initializer`):** Should `WithInitializersAsVariables` apply to nested subgraph initializers as well, or default to `true` only for top-level initializers (to preserve exact backward compatibility) with subgraph initializers opt-in or governed by the same filter?
-4. **Re-detecting fusions after `WithConstantsAsVariables` / `WithInitializersAsVariables`:** Since `Parse` runs optimization passes and fusion detection up front, if a user calls `WithConstantsAsVariables` after `ParseFile`, should those setters re-run `detectFusionPatterns()` or should fusion detectors stay agnostic to the constant-vs-variable split (deferring constant/variable lookup to `Emit` time)?
+1. **Single shared descriptor & filter type:** Use `onnx.TensorInfo` and `onnx.TensorFilter` (`func(TensorInfo) bool`) across both `WithConstantsAsVariables` and `WithInitializersAsVariables`, with a single built-in `onnx.FilterLikeWeights` predicate.
+2. **Quantized integer weights included in `FilterLikeWeights`:** Include 8-bit/sub-byte integer weight tensors (and 16/32-bit tensors consumed by quantized ops) so they benefit from variable storage on XLA/other backends while staying `Trainable = false`.
+3. **Subgraph initializers:** `IterInitializers()`, `WithInitializersAsVariables`, and `WithConstantsAsVariables` all operate across any `GraphPath` (top-level and nested subgraphs alike). By default, **all** `Initializer`s (at any `GraphPath`) become GoMLX variables (fixing the earlier oversight from before control-flow/closure support existed) and all `Constant` nodes stay GoMLX constants; `TensorInfo.GraphPath` is exposed so filters can condition on it if needed.
+4. **Fusion lookup:** Make fusion weight lookup storage-agnostic (supporting both `Initializer` and `Constant` nodes) and defer variable-vs-constant node emission to `CallGraph` / `Emit` time.
+5. **In-place `ScopeToONNX` write-back:** Support `value`, `value_float`, `value_floats`, `value_int`, and `value_ints` in place with strict shape and dtype validation.
+6. **Literal defaults kept:** `FilterLikeWeights` stays opt-in (see Appendix A).
 
 ---
 
-## Appendix A: Why Not Make `FilterConstantsLikeWeights` / `FilterInitializersLikeWeights` the Default?
+## Appendix A: Why Not Make `FilterLikeWeights` the Default?
 
-It is tempting to default `WithConstantsAsVariables` to `FilterConstantsLikeWeights` and `WithInitializersAsVariables` to `FilterInitializersLikeWeights` so that Paddle-style exports like `slanet-plus.onnx` work without extra configuration and junk initializers (like `helper.constant.*` in `PP-OCRv6` or `/model/constants/FLOAT/*` in `embeddinggemma-2`) are excluded automatically.
+It is tempting to default `WithConstantsAsVariables` and `WithInitializersAsVariables` to `onnx.FilterLikeWeights` so that Paddle-style exports like `slanet-plus.onnx` work without extra configuration and junk initializers (like `helper.constant.*` in `PP-OCRv6` or `/model/constants/FLOAT/*` in `embeddinggemma-2`) are excluded automatically.
 
-We intentionally decided **against** heuristic defaults — keeping the literal, ONNX-faithful defaults (`Constant` → GoMLX constant, `Initializer` → GoMLX variable) — for four concrete reasons observed on real models and existing tests:
+We intentionally decided **against** heuristic defaults — keeping the literal, ONNX-faithful defaults (`Constant` → GoMLX constant, `Initializer` → GoMLX variable across any `GraphPath`) — for four concrete reasons observed on real models and existing tests:
 
 1. **Scalar (`Rank == 0`) trainable parameters in `Graph.Initializer` would silently become frozen:**
    - Real models use scalar learnable parameters stored as initializers (e.g., CLIP's `logit_scale`, single-channel PReLU slopes, LayerScale / residual gates, binary-head biases).
@@ -254,6 +278,6 @@ We intentionally decided **against** heuristic defaults — keeping the literal,
 
 Keeping the defaults literal yields a one-sentence, completely predictable rule:
 
-> *By default, ONNX `Initializer`s become GoMLX variables and ONNX `Constant` nodes become GoMLX constants. Override either explicitly with `WithInitializersAsVariables` or `WithConstantsAsVariables` (for example, using `onnx.FilterInitializersLikeWeights` / `onnx.FilterConstantsLikeWeights`).*
+> *By default, ONNX `Initializer`s (at any `GraphPath`) become GoMLX variables and ONNX `Constant` nodes become GoMLX constants. Override either explicitly with `WithInitializersAsVariables` or `WithConstantsAsVariables` (for example, using `onnx.FilterLikeWeights`).*
 
 To ensure users loading Paddle-style models like `slanet-plus.onnx` immediately discover the option without guessing, `PrintVariables` and `Model.String()` can report the count and total byte size of `Constant` nodes alongside initializers (e.g., pointing to `WithConstantsAsVariables` when large constant tensors are present).
