@@ -82,4 +82,54 @@ func TestValidateInputs(t *testing.T) {
 	require.NoError(t, m.ValidateInputs(
 		shapes.MakeDynamic(dtypes.Float32, []int{-1, -1}, []string{"b", "f"}),
 		shapes.MakeDynamic(dtypes.Int32, []int{-1, 3}, []string{"b", ""})))
+
+	// DimParam "?" is the conventional ONNX wildcard for an unknown dimension (paddle2onnx uses it
+	// on every unknown axis). Unlike a genuine named tie (e.g. "batch_size" shared between inputs),
+	// axes that merely share the "?" label are independent, so they must not collide in
+	// ValidateInputs -- e.g. an [N, 3, H, W] image model with H != W must be accepted.
+	protoQmark := &protos.TypeProto_Tensor{
+		ElemType: int32(protos.TensorProto_FLOAT),
+		Shape: &protos.TensorShapeProto{
+			Dim: []*protos.TensorShapeProto_Dimension{
+				{}, // unset: un-named dynamic (batch)
+				{Value: &protos.TensorShapeProto_Dimension_DimValue{DimValue: 3}},   // static
+				{Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: "?"}}, // unknown H
+				{Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: "?"}}, // unknown W, independent of H
+			},
+		},
+	}
+	sq, err := makeShapeFromProto(protoQmark)
+	require.NoError(t, err)
+	require.True(t, shapes.IsGeneratedAxisName(sq.AxisName(2)))
+	require.True(t, shapes.IsGeneratedAxisName(sq.AxisName(3)))
+	require.NotEqual(t, sq.AxisName(2), sq.AxisName(3))
+
+	mQmark := &Model{
+		InputsNames:  []string{"x"},
+		InputsShapes: []shapes.Shape{sq},
+	}
+	require.NoError(t, mQmark.ValidateInputs(shapes.Make(dtypes.Float32, 6, 3, 80, 160)))
+	require.NoError(t, mQmark.ValidateInputs(shapes.Make(dtypes.Float32, 1, 3, 48, 192)))
+
+	// Genuine named ties are still enforced: axes sharing a real symbolic name must agree.
+	protoTied := &protos.TypeProto_Tensor{
+		ElemType: int32(protos.TensorProto_FLOAT),
+		Shape: &protos.TensorShapeProto{
+			Dim: []*protos.TensorShapeProto_Dimension{
+				{Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: "batch"}},
+				{Value: &protos.TensorShapeProto_Dimension_DimValue{DimValue: 3}},
+				{Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: "spatial"}},
+				{Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: "spatial"}},
+			},
+		},
+	}
+	st, err := makeShapeFromProto(protoTied)
+	require.NoError(t, err)
+	require.Equal(t, st.AxisName(2), st.AxisName(3))
+	mTied := &Model{
+		InputsNames:  []string{"x"},
+		InputsShapes: []shapes.Shape{st},
+	}
+	require.NoError(t, mTied.ValidateInputs(shapes.Make(dtypes.Float32, 6, 3, 80, 80)))
+	require.Error(t, mTied.ValidateInputs(shapes.Make(dtypes.Float32, 6, 3, 80, 160)))
 }

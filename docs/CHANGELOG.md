@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 2026/12/23:
+  - `internal/onnxgomlx`:
+    - Updated `makeShapeFromProto` (`dynamicshape.go`) to treat the ONNX `dim_param` wildcard `"?"` as an un-named dynamic dimension (unique generated axis name) instead of a literal shared axis name: per the ONNX convention `"?"` marks an unknown dimension rather than a symbolic tie, and paddle2onnx exports label every unknown axis `"?"`, so unrelated axes that happen to share it must stay independent. Previously `ValidateInputs` keyed all such axes into a single `dimValues` entry and forced them equal, so any input where two `"?"` axes differed (e.g. PaddleOCR textline-orientation cls models with `[N,3,H,W]` and `H != W`) failed with `for axis "?" (wanted dim N)`. Genuine named ties (e.g. repeated `"spatial"`) are still enforced; added regression tests in `dynamicshape_test.go`.
+
 - 2026/12/22:
   - `onnx`, `internal/onnxgomlx`, `internal/onnxgomlx/fusion`, `internal/onnxgomlx/ops`:
     - Implemented `docs/ConstantsInitializersAndVariables.md` (issue #165):

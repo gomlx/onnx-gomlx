@@ -25,7 +25,12 @@ func makeShapeFromProto(proto *protos.TypeProto_Tensor) (shape shapes.Shape, err
 		if dim, ok := dProto.GetValue().(*protos.TensorShapeProto_Dimension_DimValue); ok {
 			names[ii] = strconv.Itoa(int(dim.DimValue))
 			dimensions[ii] = int(dim.DimValue)
-		} else if dimParam, ok := dProto.GetValue().(*protos.TensorShapeProto_Dimension_DimParam); ok && dimParam.DimParam != "" {
+		} else if dimParam, ok := dProto.GetValue().(*protos.TensorShapeProto_Dimension_DimParam); ok && dimParam.DimParam != "" && dimParam.DimParam != "?" {
+			// A named symbolic dimension (e.g. "batch_size", "p2o.DynamicDimension.0") is a real tie:
+			// axes sharing the name are intended to hold the same value. Notice "?" is excluded: it is
+			// the conventional wildcard for "unknown" (paddle2onnx exports use it on every unknown
+			// axis), and unrelated axes that happen to share it must stay independent -- otherwise
+			// ValidateInputs forces them to equal values (e.g. an [N,3,H,W] model with H != W fails).
 			names[ii] = dimParam.DimParam
 			dimensions[ii] = -1
 		} else {
