@@ -446,7 +446,9 @@ func resolveLoopVaryingParamShapes(
 		initDim := loopInitialCarried[i].Shape().Dimensions[d]
 		dimParam := loopValueInfoDimParam(bodyGraph.Input[2+i], d)
 		var axisName string
-		if dimParam != "" {
+		if dimParam != "" && dimParam != "?" {
+			// Share axis name only for genuine symbolic ties; "?" is the ONNX wildcard for
+			// an unknown dimension, not a tie between independent loop-carried axes.
 			key := sharedKey{dimParam: dimParam, initDim: initDim}
 			var ok bool
 			axisName, ok = sharedAxes[key]

@@ -7,6 +7,7 @@ import (
 
 	"github.com/gomlx/compute-onnx/support/protos"
 	"github.com/gomlx/compute/gobackend"
+	"github.com/gomlx/compute/shapes"
 	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/gomlx/core/tensors"
 	"github.com/gomlx/gomlx/ml/model"
@@ -1050,6 +1051,117 @@ func TestLoop(t *testing.T) {
 			outs[0].FinalizeAll()
 			outs[1].FinalizeAll()
 		}
+	})
+
+	t.Run("question_mark_dim_param_independent_carried", func(t *testing.T) {
+		// Two loop-carried tensors both start empty [0] and declare dim_param "?" in bodyGraph.Input,
+		// but grow at different rates (+1 vs +2 per iteration). Because "?" is an unknown-dimension
+		// wildcard rather than a symbolic tie, resolveLoopVaryingParamShapes must assign them
+		// distinct generated axis names instead of tying them together.
+		makeQmarkVI := func(name string, dt protos.TensorProto_DataType) *protos.ValueInfoProto {
+			return &protos.ValueInfoProto{
+				Name: name,
+				Type: &protos.TypeProto{
+					Value: &protos.TypeProto_TensorType{
+						TensorType: &protos.TypeProto_Tensor{
+							ElemType: int32(dt),
+							Shape: &protos.TensorShapeProto{
+								Dim: []*protos.TensorShapeProto_Dimension{
+									{Value: &protos.TensorShapeProto_Dimension_DimParam{DimParam: "?"}},
+								},
+							},
+						},
+					},
+				},
+			}
+		}
+
+		body := &protos.GraphProto{
+			Name: "grow_independent_qmark",
+			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("iter", protos.TensorProto_INT64),
+				makeTensorValueInfo("cond_in", protos.TensorProto_BOOL),
+				makeQmarkVI("a_in", protos.TensorProto_FLOAT),
+				makeQmarkVI("b_in", protos.TensorProto_FLOAT),
+			},
+			Output: []*protos.ValueInfoProto{
+				makeTensorValueInfo("cond_in", protos.TensorProto_BOOL),
+				makeQmarkVI("a_out", protos.TensorProto_FLOAT),
+				makeQmarkVI("b_out", protos.TensorProto_FLOAT),
+			},
+			Node: []*protos.NodeProto{
+				{
+					OpType: "Concat",
+					Input:  []string{"a_in", "one"},
+					Output: []string{"a_out"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "axis", Type: protos.AttributeProto_INT, I: 0},
+					},
+				},
+				{
+					OpType: "Concat",
+					Input:  []string{"b_in", "two"},
+					Output: []string{"b_out"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "axis", Type: protos.AttributeProto_INT, I: 0},
+					},
+				},
+			},
+		}
+		gProto := &protos.GraphProto{
+			Name: "loop_qmark_independent",
+			Input: []*protos.ValueInfoProto{
+				makeTensorValueInfo("trips", protos.TensorProto_INT64),
+				makeTensorValueInfo("one", protos.TensorProto_FLOAT, 1),
+				makeTensorValueInfo("two", protos.TensorProto_FLOAT, 2),
+				makeTensorValueInfo("empty", protos.TensorProto_FLOAT, 0),
+			},
+			Output: []*protos.ValueInfoProto{
+				makeQmarkVI("a_final", protos.TensorProto_FLOAT),
+				makeQmarkVI("b_final", protos.TensorProto_FLOAT),
+			},
+			Node: []*protos.NodeProto{
+				{
+					OpType: "Loop",
+					Input:  []string{"trips", "", "empty", "empty"},
+					Output: []string{"a_final", "b_final"},
+					Attribute: []*protos.AttributeProto{
+						{Name: "body", Type: protos.AttributeProto_GRAPH, G: body},
+					},
+				},
+			},
+		}
+		m := parseLoopTestGraph(t, gProto)
+		defer func() { _ = m.Close() }()
+
+		var outAxis0, outAxis1 string
+		store := model.NewStore()
+		exec := model.MustNewExec(backend, store, func(scope *model.Scope, trips, one, two, empty *Node) []*Node {
+			outs := m.CallGraph(scope, one.Graph(), map[string]*Node{
+				"trips": trips, "one": one, "two": two, "empty": empty,
+			})
+			outAxis0 = outs[0].Shape().AxisName(0)
+			outAxis1 = outs[1].Shape().AxisName(0)
+			return outs
+		})
+		defer exec.Finalize()
+
+		for _, steps := range []int64{0, 1, 3} {
+			oneT := tensors.FromFlatDataAndDimensions([]float32{1}, 1)
+			twoT := tensors.FromFlatDataAndDimensions([]float32{2, 3}, 2)
+			emptyT := tensors.FromFlatDataAndDimensions([]float32{}, 0)
+			outs := exec.MustExec(steps, oneT, twoT, emptyT)
+			oneT.FinalizeAll()
+			twoT.FinalizeAll()
+			emptyT.FinalizeAll()
+			require.Equal(t, []int{int(steps)}, outs[0].Shape().Dimensions)
+			require.Equal(t, []int{int(2 * steps)}, outs[1].Shape().Dimensions)
+			outs[0].FinalizeAll()
+			outs[1].FinalizeAll()
+		}
+		require.True(t, shapes.IsGeneratedAxisName(outAxis0))
+		require.True(t, shapes.IsGeneratedAxisName(outAxis1))
+		require.NotEqual(t, outAxis0, outAxis1)
 	})
 
 	t.Run("unbounded_and_runtime_M_scan_outputs", func(t *testing.T) {
