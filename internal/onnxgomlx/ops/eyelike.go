@@ -4,10 +4,9 @@ package ops
 
 import (
 	"github.com/gomlx/compute-onnx/support/protos"
-	"github.com/gomlx/compute/dtypes"
 	"github.com/gomlx/compute/shapes"
 	"github.com/gomlx/exceptions"
-	. "github.com/gomlx/gomlx/core/graph"
+	. "github.com/gomlx/gomlx/core/graph" //nolint
 	"github.com/gomlx/onnx-gomlx/internal/onnxgomlx"
 )
 
@@ -27,18 +26,19 @@ func init() {
 // zeros elsewhere, with the same shape as its input. The output dtype defaults
 // to the input dtype and can be overridden with the "dtype" attribute.
 func convertEyeLike(ctx *onnxgomlx.OpContext) *Node {
+	if len(ctx.Inputs) != 1 || ctx.Inputs[0] == nil {
+		exceptions.Panicf("%s: EyeLike requires 1 input, got %d", onnxgomlx.NodeToString(ctx.Node), len(ctx.Inputs))
+	}
 	x := ctx.Inputs[0]
 	if x.Rank() != 2 {
 		exceptions.Panicf("%s: EyeLike requires a rank-2 input, got rank %d", onnxgomlx.NodeToString(ctx.Node), x.Rank())
 	}
-	g := x.Graph()
 	outDType := onnxgomlx.GetDTypeAttrOr(ctx.Node, "dtype", x.DType())
 	k := onnxgomlx.GetIntAttrOr(ctx.Node, "k", 0)
-	// T2[i, j] is on the k-th diagonal iff j == i + k.
-	rows := DynamicIota(g, dtypes.Int64, 0, DimensionSpecFor(x, 0), DimensionSpecFor(x, 1))
-	cols := DynamicIota(g, dtypes.Int64, 1, DimensionSpecFor(x, 0), DimensionSpecFor(x, 1))
-	diag := Equal(cols, AddScalar(rows, k))
-	return Where(diag, ScalarOne(g, outDType), ScalarZero(g, outDType))
+	return EyeLike(x, &EyeOptions{
+		DiagonalOffset: k,
+		DType:          outDType,
+	})
 }
 
 // inferEyeLikeShape preserves the input shape, using the "dtype" attribute for the output

@@ -4,7 +4,7 @@
 
 - 2026/12/24:
   - `internal/onnxgomlx/ops`:
-    - Implemented the ONNX `EyeLike` operator (`ops/eyelike.go`, tested in `ops/eyelike_test.go`): generates a rank-2 tensor with ones on the `k`-th diagonal (`T2[i, i+k]`, positive `k` above the main diagonal, negative below) and zeros elsewhere, matching the input shape. The output dtype defaults to the input dtype and can be overridden with the `dtype` attribute (including `bool`). The diagonal mask is built from a dynamic-shape-aware `Iota` comparison (`DynamicIota` over the input's row/column axis specs), so dynamic rows/columns (e.g. DETR-style mask builders in PaddleOCR PP-DocLayout ONNX exports) work without graph recompilation; a static shape inferrer (`inferEyeLikeShape`) is registered for downstream shape materialization.
+    - Implemented the ONNX `EyeLike` operator (`ops/eyelike.go`, tested in `ops/eyelike_test.go`), delegating to GoMLX's `graph.EyeLike`: generates a rank-2 tensor with ones on the `k`-th diagonal (`T2[i, i+k]`, positive `k` above the main diagonal, negative below) and zeros elsewhere, matching the input shape. The output dtype defaults to the input dtype and can be overridden with the `dtype` attribute (including `bool`). Dynamic rows/columns (e.g. DETR-style mask builders in PaddleOCR PP-DocLayout ONNX exports) work without graph recompilation while preserving axis names; a static shape inferrer (`inferEyeLikeShape`) is registered for downstream shape materialization.
 
 - 2026/12/23:
   - `internal/onnxgomlx`, `internal/onnxgomlx/ops`:
