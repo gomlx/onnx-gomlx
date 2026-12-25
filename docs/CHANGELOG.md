@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 2026/12/24:
+  - `internal/onnxgomlx/ops`:
+    - Implemented the ONNX `EyeLike` operator (`ops/eyelike.go`, tested in `ops/eyelike_test.go`), delegating to GoMLX's `graph.EyeLike`: generates a rank-2 tensor with ones on the `k`-th diagonal (`T2[i, i+k]`, positive `k` above the main diagonal, negative below) and zeros elsewhere, matching the input shape. The output dtype defaults to the input dtype and can be overridden with the `dtype` attribute (including `bool`). Dynamic rows/columns (e.g. DETR-style mask builders in PaddleOCR PP-DocLayout ONNX exports) work without graph recompilation while preserving axis names; a static shape inferrer (`inferEyeLikeShape`) is registered for downstream shape materialization.
+
 - 2026/12/23:
   - `internal/onnxgomlx`, `internal/onnxgomlx/ops`:
     - Updated `makeShapeFromProto` (`dynamicshape.go`) and `resolveLoopVaryingParamShapes` (`ops/loop.go`) to treat the ONNX `dim_param` wildcard `"?"` as an un-named dynamic dimension (unique generated axis name) instead of a literal shared symbolic axis name: per the ONNX convention `"?"` marks an unknown dimension rather than a symbolic tie, and paddle2onnx exports label every unknown axis `"?"`, so unrelated axes that happen to share it must stay independent. Previously `ValidateInputs` keyed all such axes into a single `dimValues` entry and forced them equal (so any input where two `"?"` axes differed, e.g. PaddleOCR textline-orientation cls models with `[N,3,H,W]` and `H != W`, failed with `for axis "?" (wanted dim N)`), and `Loop` tied unrelated carried `"?"` axes together across slots. Genuine named ties (e.g. repeated `"spatial"`, cross-input `"batch"`) are still enforced; added regression tests in `dynamicshape_test.go` and `ops/loop_test.go`.
