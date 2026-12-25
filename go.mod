@@ -8,7 +8,7 @@ require (
 	github.com/gomlx/compute v0.1.46-0.20261225114712-bbecae4b74a4
 	github.com/gomlx/compute-onnx v0.1.47-0.20261225115927-5ed267c05717
 	github.com/gomlx/exceptions v0.0.3
-	github.com/gomlx/go-huggingface v0.4.54-0.20261223173056-405b3b39e918
+	github.com/gomlx/go-huggingface v0.4.54-0.20261225120044-b885b5675710
 	github.com/gomlx/gomlx v0.28.53-0.20261225120201-0eb2225e675a
 	github.com/janpfeifer/go-benchmarks v0.1.1
 	github.com/janpfeifer/must v0.2.0
