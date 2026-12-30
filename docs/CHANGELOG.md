@@ -8,6 +8,10 @@
 
 ## Unreleased
 
+- 2026/12/30:
+  - `internal/onnxgomlx/ops`:
+    - Implemented the ONNX `RMSNormalization` operator (opset 23, `ops/rms_normalization.go`, tested in `ops/rms_normalization_test.go`), delegating to GoMLX's `nn.RMSNorm`: normalizes over `axis` and all the following axes in the `stash_type` dtype. `scale` is broadcast to `X` aligned to the right (unlike in the `com.microsoft::SimplifiedLayerNormalization` converter), and the output has the dtype of `scale`.
+
 - 2026/12/24:
   - `internal/onnxgomlx/ops`:
     - Implemented the ONNX `EyeLike` operator (`ops/eyelike.go`, tested in `ops/eyelike_test.go`), delegating to GoMLX's `graph.EyeLike`: generates a rank-2 tensor with ones on the `k`-th diagonal (`T2[i, i+k]`, positive `k` above the main diagonal, negative below) and zeros elsewhere, matching the input shape. The output dtype defaults to the input dtype and can be overridden with the `dtype` attribute (including `bool`). Dynamic rows/columns (e.g. DETR-style mask builders in PaddleOCR PP-DocLayout ONNX exports) work without graph recompilation while preserving axis names; a static shape inferrer (`inferEyeLikeShape`) is registered for downstream shape materialization.
