@@ -38,6 +38,12 @@ func convertRMSNormalization(ctx *onnxgomlx.OpContext) *Node {
 		exceptions.Panicf("RMSNormalization requires X and scale inputs in %s", onnxgomlx.NodeToString(node))
 	}
 	x, scale := inputs[0], inputs[1]
+	if !x.DType().IsFloat() {
+		exceptions.Panicf("RMSNormalization X must be a float type, got %s in %s", x.DType(), onnxgomlx.NodeToString(node))
+	}
+	if !scale.DType().IsFloat() {
+		exceptions.Panicf("RMSNormalization scale must be a float type, got %s in %s", scale.DType(), onnxgomlx.NodeToString(node))
+	}
 
 	axis := onnxgomlx.GetIntAttrOr(node, "axis", -1)
 	if axis < -x.Rank() || axis >= x.Rank() {
@@ -62,9 +68,17 @@ func convertRMSNormalization(ctx *onnxgomlx.OpContext) *Node {
 
 	// Usual case in LLMs: scale has exactly the normalized axes. Passing it to nn.RMSNorm
 	// allows backends to use their fused kernel.
-	if scale.DType() == x.DType() && !scale.Shape().IsDynamic() &&
+	if !scale.Shape().IsDynamic() &&
 		slices.Equal(scale.Shape().Dimensions, x.Shape().Dimensions[axis:]) {
-		return nn.RMSNorm(x, scale, axes, epsilon, 0, stashDType)
+		if stashDType == scale.DType() {
+			// Exact ONNX spec match; ConvertDType is a no-op when x.DType() == stashDType,
+			// and also fuses scale for mixed-dtype inputs (e.g. Float16 X with Float32 scale/stash_type).
+			return nn.RMSNorm(ConvertDType(x, stashDType), scale, axes, epsilon, 0, stashDType)
+		}
+		if x.DType() == scale.DType() && x.DType().IsFloat16() && stashDType == dtypes.Float32 {
+			// Standard Float16/BFloat16 fast path: uses fused 16-bit RMSNorm with Float32 stats.
+			return nn.RMSNorm(x, scale, axes, epsilon, 0, stashDType)
+		}
 	}
 
 	normalized := nn.RMSNorm(ConvertDType(x, stashDType), nil, axes, epsilon, 0, stashDType)
@@ -92,12 +106,13 @@ func broadcastsTo(from, to shapes.Shape) bool {
 
 // inferRMSNormalizationShape returns the shape of X with the dtype of scale.
 func inferRMSNormalizationShape(m *onnxgomlx.Model, node *protos.NodeProto, name string, inferInput func(string) shapes.Shape) shapes.Shape {
+	if len(node.Input) < 2 {
+		return shapes.Shape{}
+	}
 	shape := inferSameShape(m, node, name, inferInput)
-	if shape.Dimensions == nil || len(node.Input) < 2 {
+	if shape.Dimensions == nil {
 		return shape
 	}
-	if scaleDType := inferInput(node.Input[1]).DType; scaleDType != dtypes.InvalidDType {
-		shape.DType = scaleDType
-	}
+	shape.DType = inferInput(node.Input[1]).DType
 	return shape
 }
